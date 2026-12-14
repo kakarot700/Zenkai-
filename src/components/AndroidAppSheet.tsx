@@ -269,7 +269,7 @@ const AndroidAppSheet: React.FC = () => {
               <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-3 text-[11.5px] text-[var(--ink-soft)]">
                 <span className="inline-flex items-center gap-1.5">
                   <BsShieldCheck size={13} className="text-[var(--success)]" />
-                  1. Tap Download APK · 2. Open file &amp; allow unknown apps once
+                  1. Tap Download APK · 2. Open the downloaded file · 3. Tap Install
                 </span>
                 <a
                   href={release.releasePageUrl}
@@ -399,12 +399,9 @@ const AndroidAppSheet: React.FC = () => {
                     Automated Release Pipeline + Full Android Studio Project
                   </p>
                   <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-soft)]">
-                    Pushing to GitHub automatically compiles a signed sideloadable{" "}
-                    <code className="rounded bg-white/10 px-1.5 py-0.5 text-[11.5px] text-[var(--ink)]">
-                      zenkai-latest.apk
-                    </code>{" "}
-                    and updates the GitHub Release so the 1-click download button and in-app
-                    updater serve the new build immediately.
+                    Pushing app changes automatically builds the Android package and publishes it
+                    to Zenkai's public download address. Visitors only need the Zenkai website:
+                    tap Download APK, open the downloaded file, then confirm Install.
                   </p>
                 </div>
               </div>
