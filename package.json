@@ -1,0 +1,70 @@
+{
+  "name": "otaku",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:single": "SINGLE_FILE=1 vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
+    "typecheck:api": "tsc -p tsconfig.api.json --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "tsx --test tests/unit/*.test.ts",
+    "test:e2e": "npm run build && playwright test",
+    "icons": "node scripts/generate-icons.mjs",
+    "bundle": "node scripts/bundle-report.mjs",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:open": "npx cap open android",
+    "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7",
+    "@capacitor/app": "^7",
+    "@capacitor/cli": "^7",
+    "@capacitor/core": "^7",
+    "clsx": "2.1.1",
+    "hls.js": "^1.7.5",
+    "mux.js": "^7.1.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "react-icons": "^5.7.0",
+    "react-router-dom": "^7.18.3",
+    "tailwind-merge": "3.4.0",
+    "vite-plugin-pwa": "^2.0.0",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "1.65.1",
+    "@tailwindcss/vite": "4.1.17",
+    "@types/node": "22.19.17",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.1",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^15.15.0",
+    "tailwindcss": "4.1.17",
+    "terser": "^5.51.4",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.75.0",
+    "vite": "7.3.8",
+    "vite-plugin-singlefile": "2.3.4"
+  },
+  "description": "Otaku — an anime discovery and streaming PWA on React, Vite and Vercel functions.",
+  "engines": {
+    "node": ">=20.19 <23"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kakarot700/Ani-web.git"
+  }
+}

@@ -1,0 +1,42 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dev-dist
+dist-ssr
+
+# Local env files. `.env.example` is the documented seam and is committed;
+# anything else is somebody's machine, and `VITE_*` values are compiled into
+# the client bundle, so an accidental commit publishes them.
+.env
+.env.*
+!.env.example
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Vercel
+.vercel
+
+# Local visual experiments and browser captures
+.playwright-cli/
+
+# Browser test output
+/test-results/
+/playwright-report/

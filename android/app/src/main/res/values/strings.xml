@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Zenkai</string>
+    <string name="title_activity_main">Zenkai</string>
+    <string name="package_name">app.otaku.anime</string>
+    <string name="custom_url_scheme">app.otaku.anime</string>
+</resources>

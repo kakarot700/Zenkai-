@@ -1,0 +1,15 @@
+{
+  "versionName": "1.1.0",
+  "versionCode": 2,
+  "apkFileName": "zenkai-latest.apk",
+  "apkUrl": "https://github.com/kakarot700/Ani-web/releases/latest/download/zenkai-latest.apk",
+  "releasePageUrl": "https://github.com/kakarot700/Ani-web/releases/latest",
+  "minAndroid": "7.0+",
+  "sizeBytes": null,
+  "publishedAt": "2026-12-14T00:00:00Z",
+  "notes": [
+    "Non-Play-Store built-in in-app updater with live download progress",
+    "All 10 server families stream directly inside Zenkai Own Player",
+    "Picture-in-Picture, native DownloadManager, and WebView ad shield"
+  ]
+}

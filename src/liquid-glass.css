@@ -1,0 +1,1128 @@
+/*
+ * An all-glass experiment: navigation, content, and overlays share one material.
+ * Baseline: readable translucent material, bevel, specular rim, elevation.
+ * Enhancement: an element-sized convex lens refracts the LIVE backdrop in Blink.
+ * Foreground text is never filtered. No noise-based wobble, canvas screenshots,
+ * backdrop clones, or additional material on nested controls.
+ */
+:root {
+  --liquid-tint: 0.35;
+  --liquid-blur: 4.3px;
+  --liquid-fallback-blur: 16.2px;
+  --liquid-ease: cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+.liquid-filter-defs {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+@layer components {
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) {
+    --glass-pointer-x: 28%;
+    --glass-pointer-y: 0%;
+    --glass-fill: rgba(14, 31, 48, calc(0.12 + var(--liquid-tint) * 0.88));
+    --glass-sheen: 0.13;
+    --glass-rim: 0.52;
+    position: relative;
+    isolation: isolate;
+    background: transparent;
+    -webkit-backdrop-filter: blur(var(--liquid-fallback-blur)) saturate(1.35) brightness(var(--glass-brightness, 0.9));
+    backdrop-filter: blur(var(--liquid-fallback-blur)) saturate(1.35) brightness(var(--glass-brightness, 0.9));
+    border: 1px solid transparent;
+    box-shadow:
+      0 1px 2px rgba(3, 12, 26, 0.12),
+      0 8px 26px -8px rgba(3, 15, 30, 0.3),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+    transition:
+      transform 420ms var(--liquid-ease),
+      box-shadow 300ms ease,
+      color 200ms ease;
+  }
+
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    z-index: -2;
+    border-radius: inherit;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 75% 140% at var(--glass-pointer-x) var(--glass-pointer-y), rgba(255, 255, 255, var(--glass-sheen)), transparent 72%),
+      linear-gradient(155deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.015) 44%, rgba(255, 255, 255, 0.055)),
+      var(--glass-fill);
+    box-shadow:
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.15),
+      inset 0 -1px 1px rgba(255, 255, 255, 0.055),
+      inset 1px 0 1px rgba(255, 255, 255, 0.035);
+  }
+
+  /* Fresnel/specular light, strongest on opposite corners. A mask makes this
+     a genuinely hollow rim instead of a white gradient over the content. */
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    z-index: -1;
+    border-radius: inherit;
+    padding: 1px;
+    background:
+      radial-gradient(ellipse 55% 100% at var(--glass-pointer-x) var(--glass-pointer-y), rgba(255, 255, 255, 0.75), transparent 75%),
+      linear-gradient(145deg, rgba(255, 255, 255, var(--glass-rim)) 0%, rgba(255, 255, 255, 0.09) 28%, rgba(255, 255, 255, 0.015) 47%, rgba(200, 231, 247, 0.16) 68%, rgba(255, 255, 255, 0.52) 100%);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .glass-soft {
+    --glass-fill: rgba(9, 24, 42, calc(0.05 + var(--liquid-tint) * 0.95));
+    --glass-sheen: 0.07;
+  }
+  .glass-strong {
+    --glass-fill: rgba(17, 35, 53, calc(0.18 + var(--liquid-tint) * 0.82));
+    --glass-sheen: 0.17;
+  }
+  .liquid-light {
+    --glass-fill: rgba(12, 27, 45, calc(0.2 + var(--liquid-tint) * 0.8));
+    --glass-rim: 0.78;
+    --glass-sheen: 0.16;
+    --liquid-blur: 14px;
+    --glass-brightness: 0.72;
+    color: var(--ink);
+    box-shadow: 0 20px 64px -16px #07162c55, 0 3px 12px #07162c14;
+    -webkit-backdrop-filter: blur(var(--liquid-fallback-blur)) saturate(1.35) brightness(var(--glass-brightness, 0.72));
+    backdrop-filter: blur(var(--liquid-fallback-blur)) saturate(1.35) brightness(var(--glass-brightness, 0.72));
+  }
+
+  /* A single shared material. Nested controls are thin overlays, not a second
+     piece of glass. Detached popovers are explicitly their own floating layer. */
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel):not(.liquid-popover) {
+    isolation: auto;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+    border-color: transparent;
+    background: rgba(255, 255, 255, 0.06);
+  }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel):not(.liquid-popover)::before,
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel):not(.liquid-popover)::after {
+    display: none;
+  }
+
+  .glass[data-glass-hover="true"],
+  .glass-strong[data-glass-hover="true"] {
+    --glass-sheen: 0.23;
+    box-shadow: 0 2px 4px #04112514, 0 12px 32px -10px #04112566, inset 0 0 0 1px #ffffff0f;
+  }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)[data-glass-pressed="true"] {
+    transform: scale(0.975);
+    --glass-sheen: 0.3;
+  }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel):focus-visible {
+    outline: 2px solid #d4eeff;
+    outline-offset: 4px;
+  }
+
+  /* Content is now an optical material too. A wider diffusion field keeps
+     fine text readable while the anime scene remains visible through it. */
+  .card-light, .card-light-soft, .material-panel {
+    --glass-fill: rgba(9, 23, 40, calc(0.2 + var(--liquid-tint) * 0.8));
+    --glass-rim: 0.48;
+    --glass-sheen: 0.10;
+    --liquid-blur: 10px;
+    --glass-brightness: 0.72;
+    color: var(--ink);
+  }
+  .material-inset {
+    background: linear-gradient(150deg, #ffffff13, #ffffff05);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 #ffffff0a;
+  }
+  .media-badge, .chip.media-badge {
+    background: rgba(12, 22, 38, 0.48);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    color: white;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .liquid-chip {
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: #f6faff;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .liquid-primary {
+    --glass-fill: rgba(74, 115, 176, calc(0.22 + var(--liquid-tint) * 0.78));
+    --glass-sheen: 0.22;
+    --glass-rim: 0.72;
+    color: #f4f8ff;
+  }
+  .liquid-primary:hover { --glass-sheen: 0.30; }
+  .liquid-primary:active { transform: scale(0.95); }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) .liquid-primary {
+    background: linear-gradient(145deg, #c5dcff33, #89b7ff12);
+    border-color: #d3e7ff40;
+    box-shadow: inset 0 1px 0 #ffffff26, 0 2px 8px #00152b14;
+  }
+  .liquid-primary[aria-pressed="true"], .liquid-primary[aria-current] { border-color: #d3e7ff70; }
+
+  /* A lens moves continuously between segments. Buttons remain real hit targets. */
+  .liquid-segmented {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 5px;
+    gap: 2px;
+    border-radius: 999px;
+    min-height: 44px;
+  }
+  .liquid-segmented--light {
+    isolation: isolate;
+    background: #06182c24;
+    box-shadow: inset 0 1px 2px #00102e26;
+  }
+  .liquid-selection {
+    position: absolute;
+    top: 5px;
+    left: 0;
+    pointer-events: none;
+    border-radius: 999px;
+    background: linear-gradient(155deg, #ffffff2e, #ffffff0c);
+    box-shadow: inset 0 1px 1px #ffffff70, inset 0 -1px 1px #ffffff1a, 0 2px 8px #06162b1a;
+    border: 1px solid #ffffff20;
+    transition: transform 480ms var(--liquid-ease), width 480ms var(--liquid-ease), height 480ms var(--liquid-ease), opacity 160ms ease;
+  }
+  .liquid-segmented--light .liquid-selection {
+    background: linear-gradient(155deg, #d9eeff36, #ffffff0a);
+    border-color: #d5eaff52;
+    box-shadow: inset 0 1px 1px #ffffff59, 0 2px 7px #07162c21;
+  }
+  .liquid-segment {
+    position: relative;
+    z-index: 1;
+    min-height: 34px;
+    padding: 7px 18px;
+    border-radius: 999px;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 500;
+    color: rgba(247, 251, 255, 0.74);
+    transition: color 180ms ease, transform 280ms var(--liquid-ease);
+  }
+  .liquid-segment[aria-selected="true"], .liquid-segment:hover { color: #fff; }
+  .liquid-segmented--light .liquid-segment { color: var(--ink-soft); }
+  .liquid-segmented--light .liquid-segment[aria-selected="true"] { color: var(--ink); }
+  .liquid-segmented--sm .liquid-segment { padding: 4px 12px; min-height: 28px; font-size: 12px; }
+  .liquid-segmented--sm { min-height: 38px; }
+
+  .liquid-composer {
+    border-radius: 36px;
+    min-height: 70px;
+    padding: 10px 11px 10px 25px;
+    gap: 13px;
+    box-shadow: 0 18px 54px -18px #00172b66, 0 4px 12px #00172b14;
+  }
+  .liquid-composer input { font-size: 16px; letter-spacing: -0.015em; }
+  .liquid-composer:focus-within {
+    --glass-rim: 0.95;
+    --glass-sheen: 0.25;
+    box-shadow: 0 18px 54px -18px #00172b66, 0 0 0 3px #d2efff17;
+  }
+  .liquid-composer__submit { min-width: 46px; height: 46px; }
+  .liquid-composer__voice { width: 40px; height: 40px; background: transparent; }
+  .liquid-composer__voice:hover { background: #ffffff12; }
+
+  .liquid-nav-shell {
+    max-width: 1400px;
+    margin-inline: auto;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 20px;
+    padding: 5px 4px;
+  }
+  .liquid-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 48px;
+    border-radius: 999px;
+    padding: 7px 17px 7px 8px;
+    font-size: 19px;
+    font-weight: 650;
+    letter-spacing: -0.055em;
+    color: white;
+  }
+  .liquid-brand svg, .liquid-brand .zenkai-logo { width: 32px; height: 32px; }
+  .liquid-brand__dot { color: var(--brand-dot, #b6dce9); transition: color 240ms ease; }
+  .liquid-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 5px;
+    border-radius: 999px;
+    min-height: 48px;
+  }
+  .liquid-toolbar__button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    height: 36px;
+    min-width: 36px;
+    border-radius: 999px;
+    color: #f1f6fc;
+    transition: background 200ms ease, transform 350ms var(--liquid-ease);
+  }
+  .liquid-toolbar__button:hover, .liquid-toolbar__button[aria-expanded="true"] { background: #ffffff1a; }
+  .liquid-toolbar__button:active { transform: scale(0.91); }
+  .liquid-toolbar__search { padding-inline: 12px; font-size: 12.5px; }
+  .liquid-toolbar__divider { width: 1px; height: 18px; background: #ffffff20; margin-inline: 3px; }
+  .liquid-nav-scroll-edge {
+    position: fixed;
+    inset: 0 0 auto;
+    height: 115px;
+    z-index: 38;
+    pointer-events: none;
+    background: linear-gradient(#0a1d3659, transparent);
+    opacity: 0;
+    transition: opacity 300ms ease;
+  }
+  .liquid-nav-scroll-edge.is-scrolled { opacity: 1; }
+  .liquid-popover {
+    border-radius: 28px;
+    transform-origin: top right;
+    animation: liquid-materialize 340ms var(--liquid-ease) both;
+  }
+  .liquid-dialog { display: flex; flex-direction: column; border-radius: 30px; max-height: calc(100dvh - 4rem); overflow: hidden; }
+  .liquid-surface-scroll { position: relative; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .liquid-dialog-backdrop { background: #06182c52; }
+
+  .liquid-mobile-dock {
+    display: flex;
+    align-items: center;
+    padding: 6px;
+    gap: 2px;
+    border-radius: 999px;
+    --glass-fill: rgba(13, 29, 45, calc(0.24 + var(--liquid-tint) * 0.76));
+    box-shadow: 0 12px 40px -8px #00132673, 0 3px 8px #00132626;
+  }
+  .liquid-mobile-dock .liquid-selection { top: 6px; height: 50px; }
+  .liquid-dock-link {
+    position: relative;
+    z-index: 1;
+    height: 50px;
+    width: 61px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+    border-radius: 999px;
+    color: #ffffffa3;
+    transition: color 180ms, transform 300ms var(--liquid-ease);
+  }
+  .liquid-dock-link[aria-current="page"] { color: #fff; }
+  .liquid-dock-link span { font-size: 8.5px; line-height: 1; font-weight: 600; letter-spacing: 0.01em; }
+  .liquid-dock-link:active { transform: scale(0.9); }
+
+  .glass-settings { width: 344px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 112px - env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; overflow: hidden; padding: 23px; }
+  .glass-settings__eyebrow { font-size: 10px; letter-spacing: 0.13em; font-weight: 650; text-transform: uppercase; color: var(--ink-faint); }
+  .glass-settings__title { margin-top: 4px; font-size: 23px; line-height: 1.2; letter-spacing: -0.045em; font-weight: 650; }
+  .glass-settings__description { color: var(--ink-soft); font-size: 12px; line-height: 1.55; margin-top: 8px; }
+  .glass-settings__range {
+    width: 100%;
+    height: 44px;
+    margin-block: 6px 0;
+    cursor: pointer;
+    appearance: none;
+    background: transparent;
+  }
+  .glass-settings__range::-webkit-slider-runnable-track {
+    height: 7px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #c2d7e6, #537b9c);
+    box-shadow: inset 0 1px 2px #112b4326;
+  }
+  .glass-settings__range::-webkit-slider-thumb {
+    appearance: none;
+    height: 26px;
+    width: 26px;
+    margin-top: -9px;
+    border-radius: 50%;
+    background: linear-gradient(145deg, #e9f4ffb3, #aac7df4d);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    border: 1px solid #ffffffa3;
+    box-shadow: 0 2px 7px #0d31454d, inset 0 1px 0 #fff;
+    transition: transform 260ms var(--liquid-ease);
+  }
+  .glass-settings__range:active::-webkit-slider-thumb { transform: scale(1.12); }
+  .glass-settings__range::-moz-range-track { height: 7px; border-radius: 999px; background: linear-gradient(90deg, #c2d7e6, #537b9c); }
+  .glass-settings__range::-moz-range-thumb { height: 24px; width: 24px; border: 1px solid #ffffffa3; border-radius: 50%; background: #d7ebffb3; box-shadow: 0 2px 7px #0d31454d; }
+  .glass-settings__labels { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--ink-soft); }
+  .glass-settings__row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 16px; border-top: 1px solid #ffffff1f; }
+  .glass-settings__row-label { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; }
+  .glass-settings__row-meta { margin-top: 3px; font-size: 10.5px; color: var(--ink-soft); }
+  .liquid-switch { position: relative; isolation: isolate; display: flex; align-items: center; width: 46px; height: 44px; border-radius: 999px; padding: 0 4px; flex-shrink: 0; }
+  .liquid-switch::before { content: ""; position: absolute; inset: 7px 0; z-index: -1; border-radius: inherit; background: #b8d4ef2b; border: 1px solid #ffffff29; transition: background 220ms; }
+  .liquid-switch[aria-checked="true"]::before { background: #7cb8ec73; }
+  .liquid-switch__thumb { display: block; width: 21px; height: 21px; background: linear-gradient(145deg, #f0f8ffb3, #bfdcf166); border: 1px solid #ffffffa1; border-radius: 50%; box-shadow: 0 1px 4px #10304e40; transition: transform 320ms var(--liquid-ease); }
+  .liquid-switch[aria-checked="true"] .liquid-switch__thumb { transform: translateX(17px); }
+  .glass-settings__wallpapers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .glass-wallpaper-choice { text-align: left; font-size: 10.5px; color: var(--ink-soft); transition: color 180ms ease; }
+  .glass-wallpaper-choice[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+  .glass-wallpaper-choice span { display: block; }
+  .glass-wallpaper-choice__preview { height: 46px; border-radius: 12px; margin-bottom: 5px; border: 2px solid transparent; box-shadow: 0 0 0 1px #ffffff1f; transition: transform 200ms var(--liquid-ease), border-color 180ms ease; }
+  .glass-wallpaper-choice:hover .glass-wallpaper-choice__preview { transform: translateY(-1px); }
+  .glass-wallpaper-choice[aria-pressed="true"] .glass-wallpaper-choice__preview { border-color: #7eb8ff; box-shadow: inset 0 0 0 1px #ffffffcc, 0 4px 12px -4px rgba(126, 184, 255, 0.55); }
+  .glass-wallpaper-choice__preview--tide { background: url("./assets/liquid-tide.svg") center / cover; }
+  .glass-wallpaper-choice__preview--dusk { background: linear-gradient(145deg, #172947, #685775 60%, #a97c77); }
+  .glass-wallpaper-choice__preview--harmony { background: radial-gradient(circle at 20% 20%, #a5e6ff, transparent 58%), radial-gradient(circle at 82% 78%, #b9f5dd, transparent 55%), linear-gradient(135deg, #3c6ac4 0%, #6f9cf5 48%, #9aa6ff 100%); }
+  .glass-wallpaper-choice__preview--prism { background: radial-gradient(circle at 18% 24%, #38bdf8, transparent 55%), radial-gradient(circle at 82% 20%, #c084fc, transparent 56%), radial-gradient(circle at 60% 88%, #5eead4, transparent 52%), linear-gradient(145deg, #1b2254 0%, #3730a3 55%, #1d3557 100%); }
+  .glass-wallpaper-choice__preview--obsidian { background: radial-gradient(circle at 24% 26%, rgba(59,130,246,0.72), transparent 54%), radial-gradient(circle at 78% 76%, rgba(255,112,24,0.68), transparent 52%), linear-gradient(145deg, #04050a 0%, #0d1222 54%, #09070d 100%); }
+  .glass-wallpaper-choice__preview--sakura { background: radial-gradient(circle at 22% 20%, #a78bfa, transparent 56%), radial-gradient(circle at 82% 80%, #f7b892, transparent 55%), linear-gradient(145deg, #1a1536 0%, #4c2d6e 52%, #9a4f78 100%); }
+  .glass-settings__footnote { border-top: 1px solid #ffffff1f; padding-top: 13px; margin-top: 17px; color: var(--ink-soft); font-size: 11px; line-height: 1.55; }
+
+  .home-hero { min-height: calc(100svh - 18rem); padding-block: 76px 80px; }
+  .home-hero h1 { max-width: 17ch; font-size: clamp(36px, 4.15vw, 60px); letter-spacing: -0.055em; font-weight: 650; text-wrap: balance; line-height: 1.06; }
+  .home-hero__greeting { color: #e5f0faad; font-size: 14px; letter-spacing: -0.01em; }
+  .home-hero__composer { max-width: 740px; margin-inline: auto; margin-top: 35px; }
+  .home-hero__filters { margin-top: 18px; }
+  .home-hero__scroll { margin-top: 48px; }
+  .home-offline-note { max-width: 490px; background: #12294061; color: #ebf5fcba; border: 1px solid #ffffff12; font-size: 11px; line-height: 1.5; }
+  .dashboard-panel { border-radius: 24px; padding: 19px; min-height: 130px; }
+  .dashboard-panel:hover { --glass-sheen: 0.16; }
+  .home-action-card { border-radius: 24px; padding: 20px; }
+  .home-action-card .icon-badge { background: #ffffff12; border: none; box-shadow: none; }
+}
+
+/* Unlike @supports alone, this gate deliberately excludes WebKit and Gecko. */
+[data-glass-engine="refractive"][data-glass-optics="on"] :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)[data-liquid-lens="ready"] {
+  backdrop-filter: blur(var(--liquid-blur)) var(--liquid-filter) saturate(1.35) brightness(var(--glass-brightness, 0.9));
+}
+[data-glass-engine="refractive"][data-glass-optics="on"] .liquid-light[data-liquid-lens="ready"] {
+  backdrop-filter: blur(var(--liquid-blur)) var(--liquid-filter) saturate(1.25) brightness(var(--glass-brightness, 0.72));
+}
+
+@keyframes liquid-materialize {
+  from { opacity: 0; transform: translateY(-5px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 767px) {
+  .liquid-nav-shell { grid-template-columns: 1fr auto; gap: 10px; padding-inline: 0; }
+  .liquid-brand { min-height: 52px; min-width: 52px; font-size: 18px; padding-right: 13px; gap: 7px; }
+  .liquid-brand svg { width: 28px; height: 28px; }
+  .liquid-toolbar { min-height: 52px; padding: 3px; gap: 1px; }
+  .liquid-toolbar__button { height: 44px; min-width: 44px; }
+  .liquid-toolbar__search { padding-inline: 4px; }
+  .liquid-toolbar__divider { margin-inline: 2px; }
+  .home-hero { min-height: 540px; padding-block: 44px 45px; }
+  .home-hero h1 { max-width: 14ch; }
+  .home-hero__composer { margin-top: 28px; }
+  .home-hero__filters { gap: 7px; }
+  .liquid-chip { font-size: 11px; padding: 8px 12px; }
+  .liquid-composer { min-height: 64px; padding: 8px 8px 8px 19px; gap: 9px; border-radius: 33px; }
+  .liquid-composer input { font-size: 14px; }
+  .liquid-composer__voice { width: 32px; }
+  .liquid-composer__submit { min-width: 44px; height: 44px; }
+  .home-hero__scroll { margin-top: 32px; }
+  .dashboard-panel { padding: 17px; min-height: 132px; }
+}
+
+@media (max-width: 359px) {
+  .liquid-toolbar__divider { display: none; }
+  .liquid-brand { padding-right: 10px; }
+  .liquid-brand > span { display: none; }
+  .liquid-dock-link { width: 53px; }
+  .liquid-mobile-dock .liquid-selection { width: 53px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-popover { animation: none; }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)[data-glass-pressed="true"] { transform: none; }
+  .liquid-selection, .liquid-switch__thumb { transition: none; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)::before { background: #183147; }
+  .liquid-light::before { background: #142940; }
+  .material-panel { background: #183147; }
+  .liquid-segment { color: #e3edf6; }
+  .liquid-segmented--light .liquid-segment { color: #d4e3f2; }
+  .liquid-segmented--light .liquid-segment[aria-selected="true"] { color: #fff; }
+  .liquid-segmented--light .liquid-selection { background: #3b5f80; border-color: #b2d6fa; }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)::before { background: #19344bec; }
+  .liquid-light::before { background: #142940f7; }
+}
+
+@media (forced-colors: active) {
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel), .liquid-selection { border: 1px solid CanvasText; background: Canvas; color: CanvasText; box-shadow: none; }
+  :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)::before, :is(.glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel)::after { display: none; }
+  .liquid-segment[aria-selected="true"], .liquid-dock-link[aria-current="page"] { outline: 2px solid Highlight; color: Highlight; }
+}
+
+@layer components {
+  .liquid-navigation .liquid-segment { padding-inline: 15px; }
+  .liquid-mobile-dock { --dock-item-width: 61px; --dock-step: 63px; }
+  .liquid-watch-nav {
+    max-width: 1400px;
+    width: calc(100% - 32px);
+    margin: 12px auto 0;
+    border-radius: 999px;
+  }
+  .liquid-clear { --glass-fill: rgba(7, 20, 35, calc(0.12 + var(--liquid-tint) * 0.88)); }
+  .liquid-player-toolbar { border-radius: 999px; padding: 5px 9px; }
+  .liquid-player-menu {
+    --liquid-blur: 18px;
+    --glass-fill: rgba(9, 20, 33, calc(0.68 + var(--liquid-tint) * 0.32));
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - 84px);
+    overflow: hidden;
+    border-radius: 20px;
+  }
+  .liquid-player-menu .liquid-surface-scroll {
+    padding: 6px;
+  }
+}
+@media (max-width: 767px) {
+  .liquid-watch-nav { width: calc(100% - 24px); }
+}
+@media (max-width: 359px) {
+  .liquid-mobile-dock { --dock-item-width: 53px; --dock-step: 55px; }
+}
+
+/* Foreground focus must adapt with the material, not inherit a white ring. */
+.liquid-light :focus-visible { outline-color: #c7e4ff; }
+.liquid-light input:not([type="range"]):focus-visible { outline: none; }
+.liquid-toolbar__button:focus-visible { border-radius: 999px; }
+.liquid-composer input:focus-visible { outline: none; }
+.liquid-composer:has(input:focus-visible) { outline: 2px solid #d4eeff; outline-offset: 4px; }
+
+
+/* Search is a single floating lens, including its scrollable results. The page
+   and its anime art remain visible, rather than being replaced by a white sheet. */
+@layer components {
+  .liquid-search {
+    --glass-fill: rgba(9, 22, 38, calc(0.24 + var(--liquid-tint) * 0.76));
+    --liquid-blur: 12px;
+    --glass-rim: 0.85;
+    box-shadow: 0 30px 100px -25px #000e2859, 0 3px 12px #000d2926;
+  }
+  .liquid-search-backdrop { background: #06152633; }
+  .liquid-search [data-active="true"] { background: linear-gradient(110deg, #c9e5ff24, #ffffff09); box-shadow: inset 2px 0 0 #bcdcff99; }
+  .liquid-input {
+    background: linear-gradient(145deg, #00112624, #ffffff09);
+    border: 1px solid #d2e8ff29;
+    box-shadow: inset 0 1px 5px #00132612, 0 1px 0 #ffffff0a;
+    color: var(--ink);
+  }
+  .liquid-input:focus { border-color: #b8d9ff99; box-shadow: 0 0 0 3px #acd5ff12; }
+  .chip-dark, .chip-success, .label-pill, .icon-badge { border: 1px solid #ffffff21; box-shadow: inset 0 1px 0 #ffffff12; }
+  .chip-dark { background: linear-gradient(145deg, #ffffff14, #ffffff05); }
+  .chip-success { color: #9af0c0; background: #63da9221; border-color: #9cf6c02e; }
+  .icon-badge { box-shadow: inset 0 1px 0 #ffffff24; }
+}
+@media (forced-colors: active) {
+  :root { --ink: CanvasText; --ink-soft: CanvasText; --ink-faint: CanvasText; --accent: LinkText; }
+  .liquid-input { border-color: CanvasText; background: Canvas; }
+}
+
+@layer components { .site-footer-safe > .glass { --glass-brightness: 0.72; --glass-fill: rgba(12, 27, 44, calc(0.2 + var(--liquid-tint) * 0.8)); } }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) { .media-badge { -webkit-backdrop-filter: none; backdrop-filter: none; background: #142940; } }
+@media (forced-colors: active) { .liquid-switch::before { background: Canvas; border-color: CanvasText; } .liquid-switch__thumb { background: CanvasText; } }
+
+/* ── Secondary surfaces on the watch page ──────────────────────────────
+   Server choice, episode jumps and playback options are sheets, not cards
+   stacked under the video. On a phone they rise from the bottom edge like a
+   native sheet; from `sm` they settle into a centred dialog. The material is
+   the same optical glass used everywhere else — one system, not a new one. */
+@layer components {
+  /* Below 400px every label that has a short spelling uses it, so a number as
+     wide as "1090" never pushes "Episode 640 of 1090" into an ellipsis.
+     `tight-*` is the same idea one step narrower, for pills that can lose
+     their word and keep their meaning; `narrow-*` is the 400px step. */
+  .narrow-hide, .tight-hide { display: none; }
+  @media (min-width: 360px) {
+    .tight-hide { display: inline; }
+    .tight-only { display: none; }
+  }
+  /* Desktop: keep the screen and its transport inside the first viewport.
+     16:9 at full width is 760px tall on a 1440×900 display, which pushed the
+     episode controls below the fold — the one thing you always need. */
+  @media (min-width: 1024px) {
+    .watch-stage-col {
+      width: min(100%, calc((100dvh - 11rem) * 16 / 9));
+      margin-inline: auto;
+    }
+    .watch-player--screen { width: 100%; }
+  }
+  @media (min-width: 400px) {
+    .narrow-hide { display: inline; }
+    .narrow-only { display: none; }
+  }
+  /* The native dialog is only the backdrop root and the scrim; the glass is
+     the child panel, so the measured lens and the shared material apply. */
+  .liquid-dialog-root {
+    position: fixed;
+    inset: 0;
+    z-index: 85;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    display: none;
+    align-items: flex-end;
+    justify-content: center;
+    overscroll-behavior: contain;
+  }
+  .liquid-dialog-root[open] { display: flex; }
+  .liquid-dialog-root::backdrop {
+    background: #040e1c80;
+    animation: liquid-scrim-in 240ms ease both;
+  }
+  .liquid-sheet {
+    /* A modal must stay legible over artwork and video at every tint, so it
+       carries more fill than a content card while keeping the same optics. */
+    --glass-fill: rgba(10, 24, 41, calc(0.52 + var(--liquid-tint) * 0.4));
+    --glass-brightness: 0.7;
+    width: 100%;
+    display: flex;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    margin-inline: 8px;
+    flex-direction: column;
+    max-height: min(88dvh, 780px);
+    border-radius: 28px 28px 0 0;
+    overflow: hidden;
+    animation: liquid-sheet-rise 380ms var(--liquid-ease) both;
+  }
+  .liquid-sheet__grip {
+    display: block;
+    width: 38px;
+    height: 4px;
+    margin: 9px auto 0;
+    border-radius: 999px;
+    background: #ffffff3d;
+    flex-shrink: 0;
+  }
+  .liquid-sheet__head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 18px 12px;
+    flex-shrink: 0;
+  }
+  .liquid-sheet__eyebrow {
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    /* Long series names stay one line; the title below carries the meaning. */
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .liquid-sheet__title {
+    font-size: 19px;
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+  .liquid-sheet__body {
+    padding: 0 12px 14px;
+    flex: 1 1 auto;
+  }
+  .liquid-sheet__footer {
+    flex-shrink: 0;
+    border-top: 1px solid #ffffff1a;
+    padding: 12px 18px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* A quiet transport capsule: previous · episode · next. One lens, three
+     hit targets, no wrapping at any width. */
+  .watch-transport {
+    display: flex;
+    align-items: stretch;
+    padding: 4px;
+    gap: 2px;
+    border-radius: 999px;
+    min-height: 50px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .watch-transport__step {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 46px;
+    padding-inline: 12px;
+    border-radius: 999px;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background 200ms ease, color 200ms ease, opacity 200ms ease, transform 300ms var(--liquid-ease);
+  }
+  .watch-transport__step:hover:not(:disabled) { background: #ffffff1a; }
+  .watch-transport__step:active:not(:disabled) { transform: scale(0.96); }
+  .watch-transport__step:disabled { opacity: 0.32; }
+  .watch-transport__label { display: none; }
+  /* Zones, not stacked pill-in-pill: one capsule, hairline seams, and the
+     episode label is the only part that carries emphasis. */
+  .watch-transport__ep {
+    position: relative;
+    display: inline-flex;
+    flex: 1 1 0;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding-inline: 6px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: #fff;
+    white-space: nowrap;
+    transition: color 200ms ease, transform 300ms var(--liquid-ease);
+  }
+  .watch-transport__ep > span,
+  .watch-transport__ep > small { overflow: hidden; text-overflow: ellipsis; }
+  .watch-transport__ep:hover { color: #eaf4ff; }
+  .watch-transport__ep:active { transform: scale(0.985); }
+  .watch-transport__ep:focus-visible { outline: 2px solid #d4eeff; outline-offset: 2px; }
+  .watch-transport__ep small {
+    font-size: 11.5px;
+    font-weight: 550;
+    color: #ffffff8f;
+    letter-spacing: 0;
+  }
+  .watch-transport__caret { flex-shrink: 0; opacity: 0.7; }
+
+  .watch-transport__seam {
+    align-self: center;
+    width: 1px;
+    height: 18px;
+    flex-shrink: 0;
+    background: #ffffff21;
+  }
+
+  /* Server trigger sits beside the transport and never grows a second row. */
+  .watch-server-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 50px;
+    padding-inline: 13px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    max-width: 104px;
+    position: relative;
+  }
+  /* The disc alone cannot say "these are the sources, and they are healthy",
+     so the health dot rides its corner the way a presence dot would. */
+  .watch-server-trigger__status {
+    display: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    box-shadow: 0 0 0 2px rgba(10, 22, 38, 0.85);
+  }
+  .watch-server-trigger__name {
+    display: none;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .watch-server-trigger__chevron { display: none; flex-shrink: 0; opacity: 0.7; }
+  /* Phones get a 50px status disc beside the capsule; the full server name
+     appears as soon as there is room for it. */
+  @media (max-width: 767px) {
+    .watch-server-trigger {
+      width: 50px;
+      max-width: 50px;
+      padding: 0;
+      justify-content: center;
+      gap: 0;
+    }
+    .watch-server-trigger__chevron { display: none; }
+    /* A 14px glyph inside a 50px disc reads as a speck; the disc is the
+       control, so the mark has to carry the whole weight of it. */
+    .watch-server-trigger > svg { width: 18px; height: 18px; }
+    .watch-server-trigger__status {
+      display: block;
+      position: absolute;
+      right: 13px;
+      bottom: 12px;
+    }
+  }
+  /* From `md` the chip names the server and shows where the popover opens. */
+  @media (min-width: 768px) {
+    .watch-server-trigger { max-width: 200px; }
+    .watch-server-trigger__name { display: block; }
+    .watch-server-trigger__chevron { display: block; }
+  }
+
+  /* "Up next" rides the bottom edge of the screen: the one place a viewer is
+     already looking when an episode ends. It is a lens over the video, so it
+     keeps the same material — never an opaque banner. */
+  .watch-upnext {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px 9px 12px;
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px -12px #000000cc;
+    animation: watch-upnext-in 320ms var(--liquid-ease) both;
+  }
+  .watch-upnext__bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: 100%;
+    transform-origin: left center;
+    background: var(--accent);
+    animation: watch-upnext-bar linear both;
+    pointer-events: none;
+  }
+  .watch-upnext__play {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding-inline: 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .watch-upnext__dismiss {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    color: var(--ink-soft);
+    background: #ffffff0f;
+    transition: background 180ms ease, color 180ms ease;
+  }
+  .watch-upnext__dismiss:hover { background: #ffffff1f; color: var(--ink); }
+  @media (min-width: 768px) {
+    .watch-upnext { left: 18px; right: auto; bottom: 18px; width: min(360px, calc(100% - 36px)); }
+  }
+  @keyframes watch-upnext-in {
+    from { opacity: 0; transform: translateY(12px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes watch-upnext-bar {
+    from { transform: scaleX(1); }
+    to { transform: scaleX(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .watch-upnext { animation: none; }
+    .watch-upnext__bar { animation: none; opacity: 0.5; }
+  }
+
+  /* The landscape control sits in the transport row, beside the server chip,
+     not over the video: a control on top of the picture lands on somebody's
+     face. Phones get a 50px disc like its neighbour; a wider screen gets the
+     icon and the word. */
+  .watch-view-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 50px;
+    width: 50px;
+    padding-inline: 0;
+    border-radius: 999px;
+    flex-shrink: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    transition: background 200ms ease, color 200ms ease, transform 300ms var(--liquid-ease);
+  }
+  .watch-view-trigger__name { display: none; white-space: nowrap; }
+  .watch-view-trigger:hover { background: #ffffff1a; }
+  .watch-view-trigger:active { transform: scale(0.94); }
+  .watch-view-trigger:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+  @media (min-width: 768px) {
+    .watch-view-trigger { width: auto; padding-inline: 13px; }
+    .watch-view-trigger__name { display: block; }
+  }
+
+  /* The way out of full screen. Only shown while the picture *is* the screen,
+     where the transport is no longer reachable. */
+  .watch-player__exit {
+    position: absolute;
+    top: max(10px, env(safe-area-inset-top, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
+    z-index: 10;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 12px 0 10px;
+    border-radius: 999px;
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 650;
+    line-height: 1;
+    background: #0b1526a8;
+    border: 1px solid #ffffff33;
+    -webkit-backdrop-filter: blur(16px) saturate(1.3);
+    backdrop-filter: blur(16px) saturate(1.3);
+    box-shadow: 0 10px 26px -12px #000d, inset 0 1px 0 #ffffff26;
+    transition: background 200ms ease, transform 240ms var(--liquid-ease);
+  }
+  .watch-player__exit:hover { background: #0b1526e0; }
+  .watch-player__exit:active { transform: scale(0.94); }
+
+  /* Episode chips: used by the phone strip and the sheet's grid. */
+  .watch-ep {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: var(--ink);
+    background: #ffffff0d;
+    transition: background 180ms ease, color 180ms ease, transform 280ms var(--liquid-ease);
+  }
+  .watch-ep:hover { background: #ffffff1a; }
+  .watch-ep:active { transform: scale(0.95); }
+  .watch-ep[data-watched="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+  .watch-ep[data-current="true"] {
+    color: #fff;
+    background: linear-gradient(150deg, #ffffff33, #ffffff12);
+    border: 1px solid #ffffff5c;
+    box-shadow: inset 0 1px 0 #ffffff4d, 0 2px 10px -4px #000c20a6;
+  }
+  .watch-ep[data-current="true"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 30%;
+    bottom: 4px;
+    height: 2px;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0.85;
+  }
+  .watch-range-strip {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+    scroll-behavior: smooth;
+  }
+  /* The fade lives on the wrapper, not the scroller: a mask on a scroll
+     container moves with its content and does nothing at the edge. */
+  .watch-range-row {
+    margin: 10px -12px 2px;
+    padding: 0 12px;
+    overflow: hidden;
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent 100%);
+  }
+  .watch-range-strip::-webkit-scrollbar { display: none; }
+  .watch-strip-row {
+    display: flex;
+    overflow: hidden;
+    align-items: center;
+    gap: 8px;
+    /* The strip runs to the screen edge so a half-chip reads as "there is
+       more", instead of a hard cut behind the All button. */
+    margin-inline: -10px;
+    padding-inline: 10px;
+  }
+  .watch-strip {
+    display: flex;
+    gap: 6px;
+    /* Never grow: the All pill has to stay next to the last chip instead of
+       floating at the far edge of a wide row. */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 10px;
+    padding: 2px 0 4px;
+    -webkit-overflow-scrolling: touch;
+    /* The next chip dissolves instead of being sliced by the All pill, which
+       is what makes the row read as "there is more" rather than as a bug. */
+    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+  }
+  .watch-strip::-webkit-scrollbar { display: none; }
+  .watch-strip > * { scroll-snap-align: center; }
+}
+
+@keyframes liquid-sheet-rise {
+  from { transform: translateY(26px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes liquid-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (min-width: 640px) {
+  .liquid-dialog-root { align-items: center; padding: 24px; }
+  .liquid-sheet {
+    margin-inline: 0;
+    max-width: 560px;
+    max-height: min(84dvh, 760px);
+    border-radius: 30px;
+    animation: liquid-materialize 320ms var(--liquid-ease) both;
+  }
+  .liquid-sheet__grip { display: none; }
+  .liquid-sheet__head { padding-top: 20px; }
+  .liquid-sheet__body { padding-inline: 14px; }
+}
+
+@media (min-width: 768px) {
+  .watch-transport__label { display: inline; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-sheet, .liquid-dialog-root::backdrop { animation: none; }
+  .watch-ep, .watch-transport__step { transition: background 180ms ease, color 180ms ease; }
+  .watch-ep:active, .watch-transport__step:active { transform: none; }
+}
+
+/* ── Notification Center & 5-section desktop nav fit ─────────────────── */
+@layer components {
+  .notification-center {
+    --glass-fill: rgba(10, 24, 41, calc(0.56 + var(--liquid-tint) * 0.38));
+    --glass-brightness: 0.72;
+    width: 392px;
+    max-width: calc(100vw - 32px);
+    max-height: min(640px, calc(100dvh - 112px - env(safe-area-inset-bottom, 0px)));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+  }
+  .notification-center button.rounded-full:focus-visible {
+    border-radius: 999px;
+  }
+  @media (min-width: 768px) and (max-width: 1023px) {
+    .liquid-nav-shell {
+      gap: 10px;
+    }
+    .liquid-navigation .liquid-segment {
+      padding-inline: 9px;
+      font-size: 12.5px;
+    }
+  }
+}
+
+/* ── landscape without the Fullscreen API ──────────────────────
+   Deliberately outside @layer components: it has to beat the utility
+   classes on the same element (relative, aspect-video, rounded-*), and
+   unlayered rules win over every layer. */
+.watch-player.watch-player--landscape {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 100vh;
+  width: 100dvh;
+  height: 100vw;
+  height: 100dvw;
+  max-width: none;
+  max-height: none;
+  aspect-ratio: auto;
+  z-index: 90;
+  border-radius: 0;
+  box-shadow: none;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+  overscroll-behavior: contain;
+}
+/* Inside the turned box the in-screen pill would surface at the wrong
+   corner; the fixed .watch-exit above the picture is the way out there. */
+.watch-player--landscape .watch-player__exit { display: none; }
+.watch-exit {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  z-index: 91;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1;
+  background: #0b1526c4;
+  border: 1px solid #ffffff3d;
+  box-shadow: 0 10px 26px -12px #000d, inset 0 1px 0 #ffffff26;
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+}
+.watch-exit:active { transform: scale(0.94); }
+body[data-view="landscape"] {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* ── Ultra-Fast Performance Mode (Lite Glass) ─────────────────── */
+:root[data-lite-glass="on"] .glass,
+:root[data-lite-glass="on"] .glass-soft,
+:root[data-lite-glass="on"] .glass-strong {
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+:root[data-lite-glass="on"] .grain {
+  display: none;
+}
+

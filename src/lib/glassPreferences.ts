@@ -1,0 +1,125 @@
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import { deviceJSONStorage } from "@/lib/deviceStorage";
+
+export type GlassWallpaper =
+  | "tide"
+  | "harmony"
+  | "prism"
+  | "obsidian"
+  | "dusk"
+  | "sakura";
+
+export interface WallpaperOption {
+  id: GlassWallpaper;
+  label: string;
+  tagline: string;
+  /** Preview gradient for swatch buttons and brand showcase. */
+  swatch: string;
+}
+
+export const WALLPAPER_OPTIONS: readonly WallpaperOption[] = [
+  {
+    id: "harmony",
+    label: "Harmony",
+    tagline: "Airy sky, cyan & mint aura",
+    swatch:
+      "radial-gradient(circle at 20% 20%, #a5e6ff, transparent 58%), radial-gradient(circle at 82% 78%, #b9f5dd, transparent 55%), linear-gradient(135deg, #4b79cf 0%, #6f9cf5 48%, #9aa6ff 100%)",
+  },
+  {
+    id: "prism",
+    label: "Prism",
+    tagline: "Iridescent indigo & aqua mesh",
+    swatch:
+      "radial-gradient(circle at 18% 24%, #38bdf8, transparent 55%), radial-gradient(circle at 82% 20%, #c084fc, transparent 56%), radial-gradient(circle at 60% 88%, #5eead4, transparent 52%), linear-gradient(145deg, #1b2254 0%, #3730a3 55%, #1d3557 100%)",
+  },
+  {
+    id: "obsidian",
+    label: "Obsidian",
+    tagline: "Liquid chrome cobalt & amber",
+    swatch:
+      "radial-gradient(circle at 24% 26%, rgba(59,130,246,0.72), transparent 52%), radial-gradient(circle at 78% 76%, rgba(255,112,24,0.68), transparent 50%), linear-gradient(145deg, #04050a 0%, #0d1222 54%, #09070d 100%)",
+  },
+  {
+    id: "tide",
+    label: "Tide",
+    tagline: "Signature ocean glass",
+    swatch:
+      "linear-gradient(140deg, #102a46 0%, #245a73 45%, #5f7a96 72%, #d9a78c 100%)",
+  },
+  {
+    id: "dusk",
+    label: "Dusk",
+    tagline: "Sapphire & twilight plum",
+    swatch: "linear-gradient(145deg, #172947, #685775 60%, #a97c77)",
+  },
+  {
+    id: "sakura",
+    label: "Sakura",
+    tagline: "Velvet lilac & warm peach",
+    swatch:
+      "radial-gradient(circle at 22% 20%, #a78bfa, transparent 56%), radial-gradient(circle at 82% 80%, #f7b892, transparent 55%), linear-gradient(145deg, #1a1536 0%, #4c2d6e 52%, #9a4f78 100%)",
+  },
+] as const;
+
+const VALID_WALLPAPERS = new Set<string>(WALLPAPER_OPTIONS.map((w) => w.id));
+
+export function isGlassWallpaper(value: unknown): value is GlassWallpaper {
+  return typeof value === "string" && VALID_WALLPAPERS.has(value);
+}
+
+interface GlassPreferences {
+  /** 0 = ultra clear, 100 = fully tinted. Content surfaces are unaffected. */
+  tint: number;
+  optics: boolean;
+  wallpaper: GlassWallpaper;
+  setTint: (tint: number) => void;
+  setOptics: (optics: boolean) => void;
+  setWallpaper: (wallpaper: GlassWallpaper) => void;
+  reset: () => void;
+}
+
+export const GLASS_DEFAULTS = {
+  tint: 35,
+  optics: true,
+  wallpaper: "tide" as GlassWallpaper,
+};
+
+const useGlassPreferences = create<GlassPreferences>()(
+  persist(
+    (set) => ({
+      ...GLASS_DEFAULTS,
+      setTint: (tint) =>
+        set({ tint: Math.min(100, Math.max(0, Math.round(tint))) }),
+      setOptics: (optics) => set({ optics }),
+      setWallpaper: (wallpaper) =>
+        set({ wallpaper: isGlassWallpaper(wallpaper) ? wallpaper : GLASS_DEFAULTS.wallpaper }),
+      reset: () => set(GLASS_DEFAULTS),
+    }),
+    {
+      storage: deviceJSONStorage(),
+      name: "otaku-liquid-glass",
+      version: 2,
+      // Treat browser storage as untrusted, including data from older experiments.
+      merge: (saved, current) => {
+        const value = (saved ?? {}) as Partial<GlassPreferences>;
+        return {
+          ...current,
+          tint:
+            typeof value.tint === "number" && Number.isFinite(value.tint)
+              ? Math.min(100, Math.max(0, value.tint))
+              : GLASS_DEFAULTS.tint,
+          optics:
+            typeof value.optics === "boolean"
+              ? value.optics
+              : GLASS_DEFAULTS.optics,
+          wallpaper: isGlassWallpaper(value.wallpaper)
+            ? value.wallpaper
+            : GLASS_DEFAULTS.wallpaper,
+        };
+      },
+    }
+  )
+);
+
+export default useGlassPreferences;

@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  compareVersions,
+  formatApkSize,
+  getOneClickApkDownloadUrl,
+  isSafeApkDownloadUrl,
+  isUpdateAvailable,
+  parseReleaseManifest,
+} from "../../src/lib/androidUpdater";
+
+test("compareVersions compares semantic version strings accurately", () => {
+  assert.equal(compareVersions("1.2.0", "1.1.9"), 1);
+  assert.equal(compareVersions("1.1.0", "1.1.0"), 0);
+  assert.equal(compareVersions("v1.0.9", "1.1.0"), -1);
+  assert.equal(compareVersions("2.0", "1.9.9"), 1);
+});
+
+test("isUpdateAvailable prefers versionCode and falls back to versionName", () => {
+  assert.equal(
+    isUpdateAvailable(
+      { versionCode: 2, versionName: "1.1.0" },
+      { versionCode: 3, versionName: "1.1.0" }
+    ),
+    true
+  );
+  assert.equal(
+    isUpdateAvailable(
+      { versionCode: 2, versionName: "1.1.0" },
+      { versionCode: 2, versionName: "1.2.0" }
+    ),
+    true
+  );
+  assert.equal(
+    isUpdateAvailable(
+      { versionCode: 4, versionName: "1.3.0" },
+      { versionCode: 3, versionName: "1.2.0" }
+    ),
+    false
+  );
+});
+
+test("isSafeApkDownloadUrl allows trusted HTTPS release origins and blocks unsafe links", () => {
+  assert.equal(
+    isSafeApkDownloadUrl(
+      "https://github.com/kakarot700/Ani-web/releases/latest/download/zenkai-latest.apk"
+    ),
+    true
+  );
+  assert.equal(
+    isSafeApkDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/foo.apk"),
+    true
+  );
+  assert.equal(
+    isSafeApkDownloadUrl("https://zenkai.example.com/zenkai-latest.apk", "zenkai.example.com"),
+    true
+  );
+  // Plain HTTP, localhost, and untrusted hosts must be rejected
+  assert.equal(isSafeApkDownloadUrl("http://github.com/kakarot700/Ani-web/foo.apk"), false);
+  assert.equal(isSafeApkDownloadUrl("https://localhost/zenkai.apk"), false);
+  assert.equal(isSafeApkDownloadUrl("https://evil.example/malware.apk"), false);
+  assert.equal(isSafeApkDownloadUrl("javascript:alert(1)"), false);
+});
+
+test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", () => {
+  const safe = parseReleaseManifest({
+    versionName: "v1.4.2",
+    versionCode: 9,
+    apkFileName: "zenkai-1.4.2.apk",
+    apkUrl: "https://github.com/kakarot700/Ani-web/releases/download/v1.4.2/zenkai-1.4.2.apk",
+    sizeBytes: 15_728_640,
+    source: "github",
+  });
+  assert.equal(safe.versionName, "1.4.2");
+  assert.equal(safe.versionCode, 9);
+  assert.equal(safe.apkFileName, "zenkai-1.4.2.apk");
+  assert.equal(formatApkSize(safe.sizeBytes), "15.0 MB");
+  assert.equal(getOneClickApkDownloadUrl(safe, false), "/api/android-release?download=1");
+  assert.equal(getOneClickApkDownloadUrl(safe, true), safe.apkUrl);
+
+  const untrusted = parseReleaseManifest({
+    versionName: "9.9.9",
+    apkUrl: "http://evil.com/fake.apk",
+    apkFileName: "../../../etc/passwd",
+  });
+  assert.equal(
+    untrusted.apkUrl,
+    "https://github.com/kakarot700/Ani-web/releases/latest/download/zenkai-latest.apk"
+  );
+  assert.equal(untrusted.apkFileName, "zenkai-latest.apk");
+});

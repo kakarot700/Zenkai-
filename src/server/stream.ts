@@ -1,0 +1,483 @@
+// ─────────────────────────────────────────────────────────────
+//  Otaku "anime server" — streaming layer
+//
+//  19 routes across 10 independent engines, keyed by external ids. Names are
+//  not options: several routes are the same engine wearing another domain, or
+//  the same engine addressed by another id space, which is why every entry
+//  carries a `family` and the picker groups by it.
+//
+//  MAL-keyed routes are listed first, then AniList-keyed.
+// ─────────────────────────────────────────────────────────────
+
+import { deviceStorage } from "@/lib/deviceStorage";
+import { canonicalId } from "@/lib/catalogIds";
+import type { StreamLang } from "./streamTypes.js";
+export type { StreamLang } from "./streamTypes.js";
+
+export interface StreamServer {
+  id: string;
+  label: string;
+  langs: StreamLang[];
+  /**
+   * The catalogue engine behind the player. Entries that share a family are
+   * the same source wearing another domain, or the same source addressed by
+   * another id space — so a list of names is not a list of options.
+   */
+  family: string;
+  /** which external id this route has to be given */
+  keyed: "mal" | "anilist";
+  /** True when the player posts postMessage playback events (time/complete/error).
+   *  Auto-pilot uses this to detect silently-dead embeds via a watchdog timer. */
+  signals: boolean;
+  build: (ids: { malId: number | null; aniListId: number | null }, ep: number | string, lang: StreamLang) => string | null;
+}
+
+export const STREAM_SERVERS: StreamServer[] = [
+  // ── MAL-keyed servers ──────────────────────────────────────
+  {
+    id: "megaplay",
+    label: "MegaPlay HD",
+    langs: ["sub", "dub"],
+    family: "megaplay",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://megaplay.buzz/stream/mal/${malId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "megavid",
+    label: "MegaVid",
+    langs: ["sub", "dub"],
+    family: "megaplay",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://megavid.buzz/mal/${malId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "megaplay-mirror",
+    label: "MegaPlay Mirror",
+    langs: ["sub", "dub"],
+    family: "megaplay",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://ani.megaplay.su/mal/${malId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "zoko",
+    label: "Zokoanime",
+    langs: ["sub", "dub"],
+    family: "zoko",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://zokoanime.video/stream/mal/${malId}/${ep}/${lang}?autoplay=0` : null,
+  },
+  {
+    id: "vidhawk",
+    label: "VidHawk Flow",
+    langs: ["sub", "dub"],
+    family: "vidhawk",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://vidhawk.buzz/embed/mal/${malId}/${ep}/${lang}?server=flow` : null,
+  },
+  {
+    id: "tryembed-mal",
+    label: "TryEmbed MAL",
+    langs: ["sub", "dub"],
+    family: "tryembed",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId
+        ? `https://tryembed.us.cc/embed/anime/mal/${malId}/${ep}/${lang}?autoNext=false`
+        : null,
+  },
+  {
+    id: "babastream",
+    label: "BabaStream",
+    langs: ["sub", "dub"],
+    family: "babastream",
+    keyed: "mal",
+    signals: false,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://babastream.top/embed/${malId}/${ep}/${lang}` : null,
+  },
+
+  // ── AniList-keyed servers ──────────────────────────────────
+  {
+    id: "megaplay-ani",
+    label: "MegaPlay AniList",
+    langs: ["sub", "dub"],
+    family: "megaplay",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://megaplay.buzz/stream/ani/${aniListId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "megavid-ani",
+    label: "MegaVid AniList",
+    langs: ["sub", "dub"],
+    family: "megaplay",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://megavid.buzz/ani/${aniListId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "zoko-ani",
+    label: "Zoko AniList",
+    langs: ["sub", "dub"],
+    family: "zoko",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId
+        ? `https://zokoanime.video/stream/anilist/${aniListId}/${ep}/${lang}?autoplay=0`
+        : null,
+  },
+  {
+    id: "vidhawk-ani",
+    label: "VidHawk Zuri",
+    langs: ["sub", "dub"],
+    family: "vidhawk",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId
+        ? `https://vidhawk.buzz/embed/ani/${aniListId}/${ep}/${lang}?server=zuri`
+        : null,
+  },
+  {
+    id: "tryembed",
+    label: "TryEmbed",
+    langs: ["sub", "dub"],
+    family: "tryembed",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId
+        ? `https://tryembed.us.cc/embed/anime/${aniListId}/${ep}/${lang}?autoNext=false`
+        : null,
+  },
+  {
+    id: "aniembed",
+    label: "AniEmbed",
+    langs: ["sub", "dub"],
+    family: "aniembed",
+    keyed: "anilist",
+    signals: false,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://aniembed.se/e/${aniListId}/${ep}?lang=${lang}` : null,
+  },
+  {
+    id: "xxiku",
+    label: "XXIKU",
+    langs: ["sub", "dub"],
+    family: "xxiku",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://player.xxiku.com/embed/anime/${aniListId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "xxiku-mal",
+    label: "XXIKU MAL",
+    langs: ["sub", "dub"],
+    family: "xxiku",
+    keyed: "mal",
+    signals: true,
+    build: ({ malId }, ep, lang) =>
+      malId ? `https://player.xxiku.com/embed/anime/mal/${malId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "kuroko",
+    label: "Kuroko",
+    langs: ["sub", "dub"],
+    family: "kuroko",
+    keyed: "anilist",
+    signals: false,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://kuroko.cc/embed/ani/${aniListId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "vidnest-animepahe",
+    label: "VidNest Pahe",
+    langs: ["sub", "dub"],
+    family: "vidnest",
+    keyed: "anilist",
+    signals: false,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://vidnest.fun/animepahe/${aniListId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "vidnest",
+    label: "VidNest",
+    langs: ["sub", "dub"],
+    family: "vidnest",
+    keyed: "anilist",
+    signals: false,
+    build: ({ aniListId }, ep, lang) =>
+      aniListId ? `https://vidnest.fun/anime/${aniListId}/${ep}/${lang}` : null,
+  },
+  {
+    id: "vidy",
+    label: "Vidy",
+    langs: ["sub"],
+    family: "vidy",
+    keyed: "anilist",
+    signals: true,
+    build: ({ aniListId }, ep) =>
+      aniListId ? `https://www.vidy.st/anime/${aniListId}/${ep}?nextEpisode=true` : null,
+  },
+];
+
+/** What each family is called when a row needs to say who it really is. */
+export const FAMILY_LABELS: Record<string, string> = {
+  megaplay: "MegaPlay",
+  zoko: "Zokoanime",
+  vidhawk: "VidHawk",
+  tryembed: "TryEmbed",
+  babastream: "BabaStream",
+  aniembed: "AniEmbed",
+  vidnest: "VidNest",
+  kuroko: "Kuroko",
+  xxiku: "XXIKU",
+  vidy: "Vidy",
+};
+
+export const familyLabel = (family: string): string => FAMILY_LABELS[family] ?? family;
+
+/**
+ * The entries that can actually play this episode, in the order they are
+ * listed. A route whose catalogue id the show does not have can never work
+ * here, so it is not offered at all rather than shown greyed out — the list
+ * then answers "which sources does this episode have?" instead of "how many
+ * names do we know?".
+ */
+export function availableServers(
+  ids: { malId: number | null; aniListId: number | null },
+  ep: number | string | null,
+  lang: StreamLang
+): StreamServer[] {
+  if (ep === null) return [];
+  return STREAM_SERVERS.filter(
+    (server) => server.langs.includes(lang) && Boolean(server.build(ids, ep, lang))
+  );
+}
+
+/**
+ * The order the automatic choice walks through: the one in use stays put while
+ * it is still working, then the fastest reachable source, then the ones nobody
+ * has measured yet, and — last, because a cross-origin ping is not a promise —
+ * the sources the probe could not reach. Anything already tried is not offered
+ * again for this episode.
+ */
+export function rankServers(options: {
+  capable: StreamServer[];
+  health: ServerHealth[];
+  failed: string[];
+  /** the source in use, kept while it is still eligible */
+  remember?: string | null;
+}): StreamServer[] {
+  const healthOf = (id: string) => options.health.find((row) => row.id === id);
+  /* A second door into a house with no episode is still the wrong house: the
+     engines an episode has already failed on are tried last. */
+  const spent = new Set(
+    options.failed
+      .map((id) => options.capable.find((server) => server.id === id)?.family)
+      .filter((family): family is string => Boolean(family))
+  );
+  const score = (server: StreamServer) => {
+    const found = healthOf(server.id);
+    const health = !found ? 1_000_000 : found.ok ? (found.latency ?? 5_000) : 10_000_000;
+    // Behind unmeasured sources, ahead of ones the probe could not reach.
+    return health + (spent.has(server.family) ? 2_000_000 : 0);
+  };
+  const ranked = options.capable
+    .filter((server) => !options.failed.includes(server.id))
+    .sort((a, b) => score(a) - score(b));
+  const remembered = ranked.findIndex((server) => server.id === options.remember);
+  if (remembered > 0) ranked.unshift(...ranked.splice(remembered, 1));
+  return ranked;
+}
+
+export interface ServerGroup {
+  family: string;
+  label: string;
+  /** the routes of this engine that can play the episode */
+  servers: StreamServer[];
+}
+
+/**
+ * One row per engine. Five entries of MegaPlay are one choice wearing five
+ * names, so the picker asks "which player?" and lets the app pick the healthiest
+ * mirror of it, instead of asking the person to compare domain names.
+ */
+export function groupByFamily(servers: StreamServer[]): ServerGroup[] {
+  const groups: ServerGroup[] = [];
+  const index = new Map<string, ServerGroup>();
+  for (const server of servers) {
+    let group = index.get(server.family);
+    if (!group) {
+      group = { family: server.family, label: familyLabel(server.family), servers: [] };
+      index.set(server.family, group);
+      groups.push(group);
+    }
+    group.servers.push(server);
+  }
+  return groups;
+}
+
+/** How many offered entries are the same engine as this one. */
+export function mirrorsOf(
+  server: StreamServer,
+  offered: StreamServer[]
+): number {
+  return offered.filter((entry) => entry.family === server.family).length;
+}
+
+export const getServer = (id: string): StreamServer =>
+  STREAM_SERVERS.find((s) => s.id === id) ?? STREAM_SERVERS[0];
+
+const SERVER_KEY = "otaku-server";
+const AUTONEXT_KEY = "otaku-autonext";
+
+export function getPreferredServer(): string {
+  try {
+    return localStorage.getItem(SERVER_KEY) ?? "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+export function savePreferredServer(id: string): void {
+  try {
+    localStorage.setItem(SERVER_KEY, id);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** How long the "Up next" card waits before it advances on its own. */
+export const UP_NEXT_MS = 7000;
+
+export function getAutoNext(): boolean {
+  try {
+    return localStorage.getItem(AUTONEXT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveAutoNext(on: boolean): void {
+  try {
+    localStorage.setItem(AUTONEXT_KEY, on ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
+// ── Server health / latency probing (cross-origin safe) ─────
+// Uses an opaque no-cors fetch: it resolves when the host answers
+// (we only care that it's reachable + how long it took), and
+// rejects on network failure -> lets us order & fail over servers.
+export interface ServerHealth {
+  id: string;
+  latency: number | null; // ms, null = unreachable
+  ok: boolean;
+}
+
+export function pingServer(
+  server: StreamServer,
+  ids: { malId: number | null; aniListId: number | null },
+  ep: number | string,
+  lang: StreamLang,
+  timeoutMs = 6000
+): Promise<ServerHealth> {
+  const url = server.build(ids, ep, lang);
+  if (!url) return Promise.resolve({ id: server.id, latency: null, ok: false });
+  const started = performance.now();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { mode: "no-cors", signal: controller.signal, cache: "no-store" })
+    .then((response) => ({
+      id: server.id,
+      latency: Math.round(performance.now() - started),
+      ok: response.type === "opaque" || response.ok,
+    }))
+    .catch(() => ({ id: server.id, latency: null, ok: false }))
+    .finally(() => window.clearTimeout(timer));
+}
+
+/** Probe all servers that support the language, ordered by latency. */
+export async function probeServers(
+  ids: { malId: number | null; aniListId: number | null },
+  ep: number | string,
+  lang: StreamLang
+): Promise<ServerHealth[]> {
+  const candidates = STREAM_SERVERS.filter((s) => s.langs.includes(lang));
+  const results = await Promise.all(candidates.map((s) => pingServer(s, ids, ep, lang)));
+  return results.sort((a, b) => {
+    if (a.ok !== b.ok) return a.ok ? -1 : 1;
+    return (a.latency ?? Infinity) - (b.latency ?? Infinity);
+  });
+}
+
+// ── Continue watching (client-side persistence) ──────────────
+
+export interface WatchProgress {
+  id: string; // allanime _id
+  malId: number | null;
+  title: string;
+  poster: string | null;
+  ep: number;
+  lang: StreamLang;
+  updatedAt: number;
+}
+
+const LEGACY_CW_KEY = "otaku-cw";
+const HISTORY_KEY = "otaku-watch-history";
+
+export function getWatchHistory(): WatchProgress[] {
+  try {
+    const raw = deviceStorage.getItem(HISTORY_KEY) ?? deviceStorage.getItem(LEGACY_CW_KEY);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list)) return [];
+    const seen = new Set<string>();
+    return list.filter((p): p is WatchProgress => p && typeof p.id === "string" && typeof p.title === "string" &&
+      Number.isFinite(p.ep) && Number.isFinite(p.updatedAt) && (p.lang === "sub" || p.lang === "dub"))
+      .map((p) => ({ ...p, id: canonicalId(p.id) }))
+      .filter((p) => {
+        const key = JSON.stringify([p.id, p.ep, p.lang]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  } catch { return []; }
+}
+
+/** Continue Watching is a series-level view, not the source of episode history. */
+export function getWatchProgress(): WatchProgress[] {
+  const bySeries = new Map<string, WatchProgress>();
+  for (const item of getWatchHistory()) {
+    if (!bySeries.has(item.id)) bySeries.set(item.id, item);
+    if (bySeries.size >= 20) break;
+  }
+  return [...bySeries.values()];
+}
+
+export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void {
+  const id = canonicalId(item.id);
+  const rest = getWatchHistory().filter((p) => !(p.id === id && p.ep === item.ep && p.lang === item.lang));
+  deviceStorage.setItem(HISTORY_KEY, JSON.stringify([{ ...item, id, updatedAt: Date.now() }, ...rest.slice(0, 499)]));
+}
+
+export function clearWatchHistory(): void {
+  deviceStorage.removeItem(LEGACY_CW_KEY);
+  deviceStorage.removeItem(HISTORY_KEY);
+}

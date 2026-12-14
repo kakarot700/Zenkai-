@@ -1,0 +1,1043 @@
+@import "tailwindcss";
+@import "./liquid-glass.css";
+
+/* ─────────────────────────────────────────────────────────────
+   Otaku — design foundation
+   Content and controls share the optical material system in
+   liquid-glass.css. See docs/liquid-glass.md for the material research.
+   ───────────────────────────────────────────────────────────── */
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", ui-sans-serif, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Inter", ui-sans-serif, sans-serif;
+  --font-jp: "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  /* one soft periwinkle accent; the red scale is remapped onto it so any
+     remaining `bg-red-600` markup renders as accent rather than red. */
+  --color-red-300: #cdd4fe;
+  --color-red-400: #adb8fc;
+  --color-red-500: #93a1fa;
+  --color-red-600: #7f8ef9;
+  --color-red-700: #6d7cf2;
+  --color-red-800: #5b68da;
+  --color-red-900: #3c4384;
+  --color-red-950: #262c47;
+}
+
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
+
+  --ink: #f4f8ff;
+  --ink-soft: #dbe6f4;
+  --ink-faint: #d5e0ef;
+  --accent: #b6caff;
+  --success: #7ce5b0;
+
+  --r-sm: 12px;
+  --r-md: 18px;
+  --r-lg: 24px;
+  --r-xl: 32px;
+
+  --shadow-1: 0 1px 2px rgba(10, 12, 24, 0.16);
+  --shadow-2: 0 12px 32px -14px rgba(10, 12, 24, 0.5);
+  --shadow-3: 0 28px 70px -24px rgba(10, 12, 24, 0.66);
+  --red-glow: rgba(127, 142, 249, 0.45);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+html {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+body {
+  min-width: 320px;
+}
+
+body {
+  /* `clip` blocks horizontal bleed without turning the element into a
+     scroll container — `hidden` would compute overflow-y to `auto`,
+     which breaks position: sticky chrome (the watch-page top bar) on
+     phones. Browsers without `clip` fall back to the line above. */
+  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+  color: #fff;
+  background-color: #333a5c;
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  letter-spacing: -0.008em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* The wallpaper gives the live optical layer something to refract. */
+.aurora {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background: linear-gradient(180deg, #07142418, #07142408 60%, #07142420),
+    url("./assets/liquid-tide.svg") center / cover no-repeat;
+}
+[data-wallpaper="dusk"] .aurora {
+  background:
+    radial-gradient(ellipse at 16% 0%, #8ea2ff4d, transparent 60%),
+    radial-gradient(ellipse at 90% 10%, #b898ff33, transparent 60%),
+    linear-gradient(165deg, #172947, #354b69 35%, #685775 68%, #a97c77);
+}
+[data-wallpaper="harmony"] .aurora {
+  background:
+    radial-gradient(ellipse 68% 54% at 14% 18%, rgba(162, 224, 255, 0.72), transparent 62%),
+    radial-gradient(ellipse 62% 58% at 86% 24%, rgba(168, 178, 255, 0.68), transparent 64%),
+    radial-gradient(ellipse 64% 52% at 24% 84%, rgba(168, 245, 220, 0.56), transparent 62%),
+    radial-gradient(ellipse 58% 50% at 80% 82%, rgba(124, 168, 255, 0.62), transparent 62%),
+    linear-gradient(150deg, #1b3668 0%, #2d5594 34%, #3d6cb3 62%, #244073 100%);
+  animation: zenkai-aura-drift 18s ease-in-out infinite alternate;
+}
+[data-wallpaper="prism"] .aurora {
+  background:
+    radial-gradient(ellipse 64% 52% at 18% 20%, rgba(56, 189, 248, 0.55), transparent 60%),
+    radial-gradient(ellipse 62% 56% at 84% 22%, rgba(192, 132, 252, 0.52), transparent 62%),
+    radial-gradient(ellipse 60% 50% at 54% 86%, rgba(94, 234, 212, 0.42), transparent 62%),
+    radial-gradient(ellipse 46% 42% at 88% 82%, rgba(251, 146, 180, 0.34), transparent 60%),
+    linear-gradient(155deg, #0d1330 0%, #1d2563 42%, #2b276b 72%, #132544 100%);
+  animation: zenkai-aura-drift 20s ease-in-out infinite alternate;
+}
+[data-wallpaper="obsidian"] .aurora {
+  background:
+    radial-gradient(ellipse 56% 44% at 22% 18%, rgba(37, 99, 235, 0.36), transparent 62%),
+    radial-gradient(ellipse 52% 46% at 80% 78%, rgba(255, 102, 20, 0.28), transparent 62%),
+    radial-gradient(ellipse 42% 38% at 64% 28%, rgba(147, 197, 253, 0.14), transparent 60%),
+    linear-gradient(160deg, #030408 0%, #080b14 52%, #09060b 100%);
+  animation: zenkai-aura-drift 22s ease-in-out infinite alternate;
+}
+[data-wallpaper="sakura"] .aurora {
+  background:
+    radial-gradient(ellipse 62% 50% at 16% 18%, rgba(167, 139, 250, 0.46), transparent 62%),
+    radial-gradient(ellipse 58% 52% at 84% 78%, rgba(247, 184, 146, 0.48), transparent 62%),
+    radial-gradient(ellipse 52% 48% at 72% 24%, rgba(232, 121, 168, 0.34), transparent 60%),
+    linear-gradient(160deg, #16112b 0%, #372357 46%, #6b385c 78%, #2a1c38 100%);
+}
+
+/* vignette + grain, so the ramp reads photographic rather than flat */
+.grain {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(130% 100% at 50% 36%, transparent 44%, rgba(4, 15, 30, 0.28) 100%);
+}
+
+.grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.012;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 220 220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── element defaults ──────────────────────────────────────── */
+::selection {
+  background: rgba(127, 142, 249, 0.42);
+  color: #fff;
+}
+
+:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+.card-light :focus-visible {
+  outline-color: rgba(20, 22, 30, 0.6);
+}
+
+kbd {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+@keyframes fadeup {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes shimmer {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+
+/* ── video ─────────────────────────────────────────────────── */
+video::cue {
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 1.05rem;
+  font-weight: 500;
+  line-height: 1.5;
+  border-radius: 4px;
+}
+
+/* ── component classes ─────────────────────────────────────────
+   Layered so Tailwind utilities (bg-*, text-*, ring-*, hover:*)
+   can override them. Unlayered rules would otherwise win over
+   every utility and kill hover states / colour overrides. */
+@layer components {
+  /* Legacy names retained for call sites; both are now optical glass. */
+  .card-light, .card-light-soft {
+    color: var(--ink);
+    border-radius: var(--r-lg);
+  }
+  .hairline { border-color: rgba(227, 241, 255, 0.13); }
+
+  /* small label pill that names a group of cards */
+  .label-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+  }
+
+  /* chips */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-size: 11.5px;
+    font-weight: 550;
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+  .chip-success {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-size: 11.5px;
+    font-weight: 550;
+    background: rgba(52, 199, 89, 0.15);
+    color: #9af0c0;
+  }
+  .chip-dark {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-size: 11.5px;
+    font-weight: 550;
+    background: linear-gradient(145deg, #ffffff14, #ffffff05);
+    color: var(--ink);
+  }
+
+  /* rounded-square icon badge used on card headers */
+  .icon-badge {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    flex-shrink: 0;
+    color: #fff;
+  }
+
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .press {
+    transition: transform 0.16s var(--ease-spring);
+  }
+  .press:active {
+    transform: scale(0.97);
+  }
+
+  /* Two range inputs share one track so a clip has a start and an end thumb.
+     The input itself is transparent and ignores the pointer; only the thumb
+     takes it, which is what lets either end be grabbed when they overlap. */
+  .clip-track input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    pointer-events: none;
+  }
+  .clip-track input[type="range"]::-webkit-slider-runnable-track {
+    background: transparent;
+    height: 20px;
+  }
+  .clip-track input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    pointer-events: auto;
+    width: 18px;
+    height: 18px;
+    margin-top: 1px;
+    border-radius: 999px;
+    background: var(--ink);
+    border: 2px solid rgba(18, 19, 24, 0.85);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    cursor: grab;
+    transition: transform 0.14s var(--ease-spring);
+  }
+  .clip-track input[type="range"]:active::-webkit-slider-thumb {
+    cursor: grabbing;
+    transform: scale(1.12);
+  }
+  .clip-track input[type="range"]::-moz-range-track {
+    background: transparent;
+    height: 20px;
+  }
+  .clip-track input[type="range"]::-moz-range-thumb {
+    pointer-events: auto;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--ink);
+    border: 2px solid rgba(18, 19, 24, 0.85);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    cursor: grab;
+  }
+  .clip-track input[type="range"]:disabled::-webkit-slider-thumb,
+  .clip-track input[type="range"]:disabled::-moz-range-thumb {
+    background: #9aa3b5;
+    cursor: not-allowed;
+  }
+  .clip-track input[type="range"]:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .shimmer {
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.05) 0%,
+      rgba(255, 255, 255, 0.13) 42%,
+      rgba(255, 255, 255, 0.05) 82%
+    );
+    background-size: 800px 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+  .shimmer-dark {
+    background: linear-gradient(
+      90deg,
+      rgba(20, 22, 30, 0.04) 0%,
+      rgba(20, 22, 30, 0.1) 42%,
+      rgba(20, 22, 30, 0.04) 82%
+    );
+    background-size: 800px 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+
+  .reveal {
+    opacity: 0;
+    transform: translateY(16px);
+    transition:
+      opacity 0.7s var(--ease-out),
+      transform 0.7s var(--ease-out);
+  }
+  .reveal-visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  /* gentle entry used across cards */
+  .rise {
+    animation: fadeup 0.5s var(--ease-out) both;
+  }
+
+  .rail-perf {
+    content-visibility: auto;
+    contain-intrinsic-size: 1px 300px;
+  }
+
+  .lift {
+    transition:
+      transform 0.4s var(--ease-out),
+      box-shadow 0.4s var(--ease-out);
+  }
+  .lift:hover {
+    transform: translateY(-4px);
+    box-shadow: var(--shadow-3);
+  }
+
+  /* Mobile viewport + safe-area spacing. The nav is fixed above the
+     device gesture area, and pages reserve room so the dock can't cover
+     the last interactive control. */
+  .app-top-safe-area {
+    padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));
+  }
+  .mobile-dock-safe-area {
+    padding-right: max(1rem, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  }
+  .page-content {
+    padding-top: calc(7rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
+  }
+  .page-content-compact {
+    padding-top: calc(6rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
+  }
+  .home-page-content {
+    padding-top: calc(6rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(8rem + env(safe-area-inset-bottom, 0px));
+  }
+  .site-footer-safe {
+    padding-bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
+  }
+  @media (min-width: 768px) {
+    .app-top-safe-area {
+      padding-top: 1rem;
+    }
+    .page-content {
+      padding-top: 7rem;
+      padding-bottom: 6rem;
+    }
+    .page-content-compact {
+      padding-top: 6rem;
+      padding-bottom: 6rem;
+    }
+    .home-page-content {
+      padding-top: 6rem;
+      padding-bottom: 6rem;
+    }
+    .site-footer-safe {
+      padding-bottom: 3rem;
+    }
+  }
+
+  /* skip-to-content */
+  .skip-link {
+    position: fixed;
+    top: -100px;
+    left: 16px;
+    z-index: 100;
+    padding: 10px 18px;
+    border-radius: var(--r-md);
+    background: #19334d;
+    color: var(--ink);
+    font-weight: 550;
+    font-size: 14px;
+    transition: top 0.2s var(--ease-out);
+  }
+  .skip-link:focus {
+    top: 16px;
+  }
+
+  .vol-slider {
+    accent-color: #fff;
+    cursor: pointer;
+    height: 4px;
+  }
+
+  /* scrollbars */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .thin-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(20, 22, 30, 0.2) transparent;
+  }
+  .thin-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .thin-scroll::-webkit-scrollbar-thumb {
+    background: rgba(20, 22, 30, 0.18);
+    border-radius: 3px;
+  }
+  /* Scrollbar for translucent content and overlay surfaces. */
+  .light-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(218, 237, 255, 0.28) transparent;
+  }
+  .light-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .light-scroll::-webkit-scrollbar-thumb {
+    background: rgba(218, 237, 255, 0.28);
+    border-radius: 3px;
+  }
+
+  /* ── Bencho carousel ────────────────────────────────────────
+     Scoped entirely to .carousel, including the five design
+     tokens its stylesheet expects but does not define. They are
+     mapped to what this project already owns rather than added
+     as globals:
+
+       --bg       → translucent blue glass
+       --ink-rgb  → light glass foreground as three bare channels
+       --font-ui  → --font-sans (Inter)
+       --lift     → the 4px rise the .lift class already uses
+       --sway     → no project token; 6px of local drift, the
+                    one value that had no equivalent to borrow
+
+     Nothing outside .carousel can see any of them. */
+  .carousel {
+    --bg: #12304b66;
+    --font-ui: var(--font-sans);
+    --ink-rgb: 235, 246, 255;
+    --lift: 4px;
+    --sway: 6px;
+    position: relative;
+    width: 100%;
+    max-width: 476px;
+    margin-inline: auto;
+    color: rgb(var(--ink-rgb));
+    font-family: var(--font-ui);
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: pan-y;
+  }
+  .carousel__frame {
+    position: relative;
+    width: 100%;
+  }
+  .carousel__stage {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    width: 476px;
+    height: 340px;
+    margin-left: -238px;
+    transform-origin: top center;
+    outline: none;
+  }
+  .carousel__stage:focus-visible {
+    outline: 2px solid rgba(var(--ink-rgb), 0.5);
+    outline-offset: 6px;
+    border-radius: 26px;
+  }
+  .carousel__slot {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    will-change: transform;
+  }
+  .carousel__floater {
+    width: 100%;
+    height: 100%;
+    animation: carousel-drift var(--period, 6s) ease-in-out var(--delay, 0s) infinite alternate;
+    will-change: transform;
+  }
+  .carousel__floater.is-still {
+    animation: none;
+  }
+  .carousel__card {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--corner, 20px);
+    overflow: hidden;
+    background: var(--bg);
+    box-shadow:
+      0 calc(var(--lift) * 2.5) calc(var(--lift) * 8) rgba(0, 14, 31, 0.26),
+      0 1px 2px rgba(0, 14, 31, 0.18),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+    transform: scale(calc(1 - (var(--sink, 0) / 100) * 0.055));
+    transition:
+      box-shadow 0.35s var(--ease-out),
+      transform 0.2s var(--ease-out);
+    cursor: grab;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .carousel__card.is-front {
+    box-shadow:
+      0 calc(var(--lift) * 4) calc(var(--lift) * 12) rgba(0, 14, 31, 0.34),
+      0 1px 2px rgba(0, 14, 31, 0.2),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.34);
+  }
+  .carousel__card:active,
+  .carousel.is-held .carousel__card {
+    cursor: grabbing;
+  }
+  .carousel__card img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+    -webkit-user-drag: none;
+    transition: filter 0.5s var(--ease-out);
+  }
+  .carousel__card.is-front img {
+    filter: saturate(1.03);
+  }
+  .carousel__card:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.9);
+    outline-offset: 3px;
+  }
+  /* One sheen, on the card rather than the picture, so the
+     photograph itself is never dimmed or washed. */
+  .carousel__card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.14), transparent 22%),
+      linear-gradient(0deg, rgba(10, 12, 24, 0.2), transparent 34%);
+  }
+  .carousel__ui {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding-top: 10px;
+  }
+  .carousel__arrow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid rgba(var(--ink-rgb), 0.12);
+    border-radius: 9999px;
+    background: rgba(var(--ink-rgb), 0.045);
+    color: rgba(var(--ink-rgb), 0.72);
+    cursor: pointer;
+    transition:
+      background 0.25s var(--ease-out),
+      color 0.25s var(--ease-out),
+      transform 0.16s var(--ease-spring);
+  }
+  .carousel__arrow:hover {
+    background: rgba(var(--ink-rgb), 0.09);
+    color: rgb(var(--ink-rgb));
+  }
+  .carousel__arrow:active {
+    transform: scale(0.94);
+  }
+  .carousel__caption {
+    min-width: 0;
+    max-width: 240px;
+    text-align: center;
+  }
+  .carousel__name {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: rgb(var(--ink-rgb));
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    transition: color 0.2s var(--ease-out);
+  }
+  .carousel__name:hover {
+    color: var(--accent);
+  }
+  .carousel__name:disabled {
+    cursor: default;
+  }
+  .carousel__name:disabled:hover {
+    color: rgb(var(--ink-rgb));
+  }
+  .carousel__dots {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    margin-top: 5px;
+  }
+  .carousel__dot {
+    width: 5px;
+    height: 5px;
+    padding: 0;
+    border: 0;
+    border-radius: 9999px;
+    background: rgba(var(--ink-rgb), 0.2);
+    cursor: pointer;
+    transition:
+      width 0.3s var(--ease-out),
+      background 0.3s var(--ease-out);
+  }
+  .carousel__dot.is-on {
+    width: 16px;
+    background: rgb(var(--ink-rgb));
+  }
+
+  @keyframes carousel-drift {
+    from {
+      transform: translate3d(calc(var(--sway, 6px) * -1), calc(var(--sway, 6px) * 0.25), 0);
+    }
+    to {
+      transform: translate3d(var(--sway, 6px), calc(var(--sway, 6px) * -0.55), 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .carousel__floater {
+      animation: none;
+    }
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* ── reduced motion ────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .aurora::after {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .reveal {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+
+/* Wide scenes on wide viewports; actual portrait artwork on tall viewports.
+   When a portrait isn't available, fit the whole scene over a soft extension
+   instead of blowing up a desktop wallpaper and cutting off its subject. */
+.anime-backdrop { position: fixed; inset: 0; z-index: -2; pointer-events: none; opacity: 0; transition: opacity 650ms ease; overflow: hidden; }
+.anime-backdrop.is-active { opacity: 1; }
+.anime-backdrop__art { position: relative; display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.anime-backdrop__ambient { position: absolute; inset: -8%; width: 116%; height: 116%; max-width: none; object-fit: cover; filter: blur(36px) saturate(0.85) brightness(0.8); }
+.anime-backdrop__art--portrait { object-position: center 28%; }
+.anime-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, #050e1d4d, #07162614 65%), linear-gradient(180deg, #050e1d66, #0716261a 40%, #07121de0); }
+@media (prefers-reduced-motion: reduce) { .anime-backdrop { transition: none; } }
+@media (prefers-contrast: more), (forced-colors: active) { .anime-backdrop { display: none; } }
+
+
+@media (orientation: portrait) {
+  /* The URL bar opening/closing must not resize and re-crop the wallpaper. */
+  .anime-backdrop { inset: 0 0 auto; height: 100vh; height: 100lvh; }
+  .anime-backdrop__art--portrait { object-position: center 18%; }
+  .anime-backdrop[data-framing="fit"] .anime-backdrop__art {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 100%;
+    height: auto;
+    max-height: 100%;
+    transform: translateY(-50%);
+    object-fit: contain;
+    -webkit-mask-image: linear-gradient(180deg, transparent, #000 14%, #000 80%, transparent);
+    mask-image: linear-gradient(180deg, transparent, #000 14%, #000 80%, transparent);
+  }
+}
+
+/* Watch and clip pages have no floating mobile dock, so the footer does not
+   need the reserved dock height. */
+/* Immersive routes: one quiet bar, so the page ends just after the content
+   instead of reserving room for a dock that is not there. */
+.site-footer-safe--compact {
+  padding-top: 1.25rem;
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 768px) {
+  .site-footer-safe--compact { padding-top: 1.5rem; padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px)); }
+}
+
+/* ── Zenkai Brand Motion & Launch Choreography ───────────────────────────── */
+
+.zenkai-logo {
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1), filter 280ms ease;
+  will-change: transform;
+}
+
+.zenkai-logo__sheen {
+  transform: translateX(-36px) skewX(-22deg);
+  transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.liquid-brand:hover .zenkai-logo,
+a:hover > .zenkai-logo,
+button:hover > .zenkai-logo {
+  transform: scale(1.06) rotate(-2deg);
+  filter: drop-shadow(0 0 12px rgba(154, 168, 255, 0.45));
+}
+
+.liquid-brand:hover .zenkai-logo__sheen,
+a:hover > .zenkai-logo .zenkai-logo__sheen,
+button:hover > .zenkai-logo .zenkai-logo__sheen {
+  transform: translateX(104px) skewX(-22deg);
+}
+
+.zenkai-logo__spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.liquid-brand:hover .zenkai-logo__spark,
+a:hover > .zenkai-logo .zenkai-logo__spark {
+  transform: translateX(1.5px) scale(1.08);
+}
+
+.zenkai-logo__caustic {
+  transform: translateX(-28px) skewX(-20deg);
+  animation: zenkai-caustic-sweep 4.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.liquid-brand:hover .zenkai-logo__caustic,
+a:hover > .zenkai-logo .zenkai-logo__caustic,
+button:hover > .zenkai-logo .zenkai-logo__caustic {
+  animation-duration: 1.6s;
+}
+
+.zenkai-logo__z {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.zenkai-logo--draw .zenkai-logo__z {
+  opacity: 0;
+  transform: scale(0.76) translateY(2px);
+  animation: zenkai-z-reveal 460ms cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
+.zenkai-logo--draw .zenkai-logo__spark {
+  opacity: 0;
+  transform: scale(0.45) translateX(-5px);
+  animation: zenkai-spark-pop 380ms cubic-bezier(0.16, 1, 0.3, 1) 340ms both;
+}
+
+.zenkai-intro {
+  transition: opacity 420ms cubic-bezier(0.16, 1, 0.3, 1), transform 440ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.zenkai-intro--exit {
+  opacity: 0;
+  transform: scale(1.03);
+}
+
+.zenkai-intro__glow {
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.32) 0%, rgba(255, 118, 28, 0.14) 45%, transparent 72%);
+  filter: blur(24px);
+  animation: zenkai-glow-pulse 1.15s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.zenkai-intro__crest {
+  animation: zenkai-crest-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.zenkai-intro__wordmark {
+  animation: zenkai-wordmark-in 520ms cubic-bezier(0.16, 1, 0.3, 1) 360ms both;
+}
+
+.zenkai-route-in {
+  animation: zenkai-route-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes zenkai-caustic-sweep {
+  0% {
+    transform: translateX(-34px) skewX(-20deg);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translateX(116px) skewX(-20deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-34px) skewX(-20deg);
+    opacity: 0.72;
+  }
+}
+
+@keyframes zenkai-aura-drift {
+  0% {
+    filter: hue-rotate(0deg) saturate(1.04);
+  }
+  100% {
+    filter: hue-rotate(14deg) saturate(1.14);
+  }
+}
+
+@keyframes zenkai-z-reveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.76) translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes zenkai-spark-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) translateX(-5px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateX(0);
+  }
+}
+
+@keyframes zenkai-glow-pulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 0.85;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes zenkai-crest-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes zenkai-wordmark-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes zenkai-route-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.zenkai-logo__sheen-layer {
+  background: linear-gradient(
+    118deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.24) 48%,
+    rgba(147, 197, 253, 0.2) 54%,
+    transparent 74%
+  );
+  transform: translateX(-140%);
+  animation: zenkai-sheen-pass 5.4s cubic-bezier(0.32, 0, 0.2, 1) infinite;
+}
+
+@keyframes zenkai-sheen-pass {
+  0%, 62% {
+    transform: translateX(-140%);
+    opacity: 0;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(140%);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zenkai-logo,
+  .zenkai-logo__sheen,
+  .zenkai-logo__sheen-layer,
+  .zenkai-logo__spark,
+  .zenkai-intro {
+    transition: none;
+  }
+  .zenkai-logo__caustic,
+  .zenkai-logo__sheen-layer,
+  .zenkai-logo--draw .zenkai-logo__z,
+  .zenkai-logo--draw .zenkai-logo__spark,
+  .zenkai-intro__glow,
+  .zenkai-intro__crest,
+  .zenkai-intro__wordmark,
+  .zenkai-route-in,
+  [data-wallpaper] .aurora {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}

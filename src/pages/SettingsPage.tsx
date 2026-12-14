@@ -1,0 +1,912 @@
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import {
+  BsArrowCounterclockwise,
+  BsBadgeCcFill,
+  BsCloudDownload,
+  BsDatabase,
+  BsDownload,
+  BsDropletHalf,
+  BsLightningChargeFill,
+  BsPlayBtnFill,
+  BsShieldCheck,
+  BsSliders,
+  BsUpload,
+} from "react-icons/bs";
+import PageShell from "@/components/PageShell";
+import BrandIntro from "@/components/BrandIntro";
+import Logo from "@/components/Logo";
+import { Card, GhostPill, IconBadge, LightSegmented } from "@/components/ui";
+import useGlassPreferences, {
+  WALLPAPER_OPTIONS,
+  isGlassWallpaper,
+} from "@/lib/glassPreferences";
+import usePlayerSettings, {
+  SUBTITLE_COLORS,
+  SUBTITLE_PRESETS,
+  clearAllResumeTimes,
+  subtitleBoxStyle,
+  type DownloadSpeedMode,
+  type QualityCap,
+  type SubtitleBgColor,
+  type SubtitleEdge,
+  type SubtitleEnabledMode,
+  type SubtitleFont,
+  type SubtitlePosition,
+  type SubtitleWeight,
+} from "@/lib/playerSettings";
+import {
+  clearDirectStreamCache,
+  getDirectOnlyMode,
+  saveDirectOnlyMode,
+} from "@/lib/directStream";
+import { getAutoNext, saveAutoNext } from "@/server/stream";
+import useToasts from "@/lib/toast";
+
+const SAMPLE_LINES = [
+  "Even if the sky falls tonight,",
+  "we'll still keep moving forward.",
+];
+
+export default function SettingsPage() {
+  const location = useLocation();
+  const push = useToasts((s) => s.push);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const subtitles = usePlayerSettings((s) => s.subtitles);
+  const playback = usePlayerSettings((s) => s.playback);
+  const streaming = usePlayerSettings((s) => s.streaming);
+  const downloads = usePlayerSettings((s) => s.downloads);
+  const performance = usePlayerSettings((s) => s.performance);
+  const setSubtitles = usePlayerSettings((s) => s.setSubtitles);
+  const applySubtitlePreset = usePlayerSettings((s) => s.applySubtitlePreset);
+  const setPlayback = usePlayerSettings((s) => s.setPlayback);
+  const setStreaming = usePlayerSettings((s) => s.setStreaming);
+  const setDownloads = usePlayerSettings((s) => s.setDownloads);
+  const setPerformance = usePlayerSettings((s) => s.setPerformance);
+  const importSettings = usePlayerSettings((s) => s.importSettings);
+  const resetPlayerSettings = usePlayerSettings((s) => s.resetAll);
+
+  const { tint, optics, wallpaper, setTint, setOptics, setWallpaper, reset: resetGlass } =
+    useGlassPreferences();
+
+  const [directOnly, setDirectOnly] = useState<boolean>(getDirectOnlyMode);
+  const [autoNext, setAutoNext] = useState<boolean>(getAutoNext);
+  const [replayIntro, setReplayIntro] = useState(false);
+
+  useEffect(() => {
+    const hash = location.hash.replace(/^#/, "");
+    if (!hash) return;
+    const el = document.getElementById(hash);
+    if (el) {
+      window.setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+    }
+  }, [location.hash]);
+
+  const previewStyle = subtitleBoxStyle(subtitles, true);
+  const previewPosClass =
+    subtitles.position === "high"
+      ? "top-4"
+      : subtitles.position === "mid"
+        ? "top-1/2 -translate-y-1/2"
+        : "bottom-4";
+
+  const exportJson = () => {
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      player: { subtitles, playback, streaming, downloads, performance },
+      glass: { tint, optics, wallpaper },
+      directOnly,
+      autoNext,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "zenkai-settings.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    push("Settings exported", "success", { detail: "Saved as zenkai-settings.json" });
+  };
+
+  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      if (file.size > 256 * 1024) throw new Error("File is too large.");
+      const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
+      if (parsed.player) importSettings(parsed.player);
+      else importSettings(parsed);
+      if (parsed.glass && typeof parsed.glass === "object" && !Array.isArray(parsed.glass)) {
+        const g = parsed.glass as Record<string, unknown>;
+        if (typeof g.tint === "number") setTint(g.tint);
+        if (typeof g.optics === "boolean") setOptics(g.optics);
+        if (isGlassWallpaper(g.wallpaper)) setWallpaper(g.wallpaper);
+      }
+      if (typeof parsed.directOnly === "boolean") {
+        setDirectOnly(parsed.directOnly);
+        saveDirectOnlyMode(parsed.directOnly);
+      }
+      if (typeof parsed.autoNext === "boolean") {
+        setAutoNext(parsed.autoNext);
+        saveAutoNext(parsed.autoNext);
+      }
+      push("Settings imported", "success");
+    } catch {
+      push("Couldn't import settings", "error", { detail: "Make sure you selected a valid Zenkai JSON file." });
+    }
+  };
+
+  const handleResetAll = () => {
+    resetPlayerSettings();
+    resetGlass();
+    setDirectOnly(true);
+    saveDirectOnlyMode(true);
+    setAutoNext(true);
+    saveAutoNext(true);
+    push("All settings restored to defaults", "info");
+  };
+
+  const jumpTo = (id: string) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  return (
+    <PageShell
+      eyebrow="Preferences"
+      title="Settings"
+      subtitle="Customize subtitles, Zenkai's own player, streaming speed, downloads, and Liquid Glass visuals. Everything is saved on this device."
+      action={
+        <GhostPill onClick={handleResetAll}>
+          <BsArrowCounterclockwise size={12} />
+          Reset all
+        </GhostPill>
+      }
+    >
+      {/* Quick section jump rail */}
+      <div className="no-scrollbar mb-6 flex gap-2 overflow-x-auto pb-1">
+        {[
+          { id: "subtitles", label: "Subtitle Studio", icon: <BsBadgeCcFill size={12} /> },
+          { id: "playback", label: "Playback", icon: <BsPlayBtnFill size={12} /> },
+          { id: "servers", label: "Servers & Shield", icon: <BsShieldCheck size={12} /> },
+          { id: "downloads", label: "Downloads", icon: <BsCloudDownload size={12} /> },
+          { id: "appearance", label: "Appearance & Speed", icon: <BsDropletHalf size={12} /> },
+          { id: "data", label: "Data & Backup", icon: <BsDatabase size={12} /> },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => jumpTo(item.id)}
+            className="press inline-flex shrink-0 items-center gap-2 rounded-full bg-white/[0.07] px-3.5 py-2 text-[12.5px] font-semibold text-[var(--ink)] ring-1 ring-white/12 transition hover:bg-white/14"
+          >
+            <span className="text-[var(--accent)]">{item.icon}</span>
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="space-y-6">
+        {/* ── 1. SUBTITLE STUDIO ──────────────────────────────────────────── */}
+        <section id="subtitles" className="scroll-mt-24">
+          <Card
+            title="Subtitle Studio"
+            meta="Live preview updates Zenkai's own player immediately"
+            badge={
+              <IconBadge tone="accent">
+                <BsBadgeCcFill size={14} />
+              </IconBadge>
+            }
+          >
+            {/* Interactive Live Cinema Preview */}
+            <div className="relative mb-5 h-[185px] w-full overflow-hidden rounded-[20px] bg-gradient-to-br from-[#0b1328] via-[#1b294c] to-[#0a0f1f] ring-1 ring-white/15 [container-type:inline-size] sm:h-[220px]">
+              {/* Subtle anime-sky atmospheric glows */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -left-16 -top-20 h-60 w-60 rounded-full bg-[#7f8ef9]/22 blur-3xl"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-20 right-6 h-56 w-72 rounded-full bg-[#e9bd9c]/16 blur-3xl"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/55 to-transparent"
+              />
+              <span className="pointer-events-none absolute left-3.5 top-3 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-white/45">
+                Live Preview
+              </span>
+              <div
+                className={`pointer-events-none absolute inset-x-4 flex flex-col items-center text-center transition-all duration-200 ${previewPosClass}`}
+              >
+                <span
+                  data-testid="subtitle-preview-text"
+                  style={previewStyle}
+                  className="max-w-[92%] whitespace-pre-line"
+                >
+                  {SAMPLE_LINES.join("\n")}
+                </span>
+              </div>
+            </div>
+
+            {/* One-tap presets */}
+            <div className="mb-5">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-faint)]">
+                Presets
+              </p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                {SUBTITLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applySubtitlePreset(preset.id)}
+                    className="press rounded-[14px] bg-white/[0.05] px-3 py-2.5 text-left ring-1 ring-white/[0.08] transition hover:bg-white/[0.1] hover:ring-white/20"
+                  >
+                    <span className="block text-[12.5px] font-semibold text-[var(--ink)]">
+                      {preset.label}
+                    </span>
+                    <span className="mt-0.5 block text-[10.5px] leading-snug text-[var(--ink-faint)]">
+                      {preset.hint}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Subtitle customization controls grid */}
+            <div className="grid gap-4 md:grid-cols-2">
+              <SettingField label="Default subtitle mode" hint="When to turn subtitles on automatically">
+                <LightSegmented
+                  label="Subtitle default mode"
+                  className="w-full"
+                  segments={[
+                    { id: "sub" as SubtitleEnabledMode, label: "Sub only" },
+                    { id: "always" as SubtitleEnabledMode, label: "Always on" },
+                    { id: "off" as SubtitleEnabledMode, label: "Off" },
+                  ]}
+                  value={subtitles.enabledMode}
+                  onChange={(enabledMode) => setSubtitles({ enabledMode })}
+                />
+              </SettingField>
+
+              <SettingField label="Vertical position" hint="Where cues sit when controls are hidden">
+                <LightSegmented
+                  label="Subtitle vertical position"
+                  className="w-full"
+                  segments={[
+                    { id: "bottom" as SubtitlePosition, label: "Bottom" },
+                    { id: "mid" as SubtitlePosition, label: "Middle" },
+                    { id: "high" as SubtitlePosition, label: "Top" },
+                  ]}
+                  value={subtitles.position}
+                  onChange={(position) => setSubtitles({ position })}
+                />
+              </SettingField>
+
+              <SettingField label="Font size" valueLabel={`${subtitles.size}%`}>
+                <input
+                  type="range"
+                  min={75}
+                  max={200}
+                  step={5}
+                  value={subtitles.size}
+                  aria-label="Subtitle font size"
+                  onChange={(e) => setSubtitles({ size: Number(e.target.value) })}
+                  className="glass-settings__range mt-1 w-full"
+                />
+              </SettingField>
+
+              <SettingField label="Background opacity" valueLabel={`${subtitles.bgOpacity}%`}>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={subtitles.bgOpacity}
+                  aria-label="Subtitle background opacity"
+                  onChange={(e) => setSubtitles({ bgOpacity: Number(e.target.value) })}
+                  className="glass-settings__range mt-1 w-full"
+                />
+              </SettingField>
+
+              <SettingField label="Font family">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: "cinema", label: "Cinema" },
+                      { id: "sans", label: "Inter" },
+                      { id: "clean", label: "System" },
+                      { id: "rounded", label: "Rounded" },
+                      { id: "serif", label: "Serif" },
+                      { id: "mono", label: "Mono" },
+                    ] as { id: SubtitleFont; label: string }[]
+                  ).map((item) => (
+                    <ChoiceChip
+                      key={item.id}
+                      active={subtitles.font === item.id}
+                      onClick={() => setSubtitles({ font: item.id })}
+                    >
+                      {item.label}
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+
+              <SettingField label="Font weight">
+                <LightSegmented
+                  label="Subtitle font weight"
+                  className="w-full"
+                  segments={[
+                    { id: "normal" as SubtitleWeight, label: "Regular" },
+                    { id: "medium" as SubtitleWeight, label: "Medium" },
+                    { id: "bold" as SubtitleWeight, label: "Bold" },
+                  ]}
+                  value={subtitles.weight}
+                  onChange={(weight) => setSubtitles({ weight })}
+                />
+              </SettingField>
+
+              <SettingField label="Text color">
+                <div className="flex flex-wrap items-center gap-2">
+                  {SUBTITLE_COLORS.map((swatch) => {
+                    const active = subtitles.color === swatch.value;
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        onClick={() => setSubtitles({ color: swatch.value })}
+                        aria-label={swatch.label}
+                        aria-pressed={active}
+                        title={swatch.label}
+                        className={`press flex h-9 items-center gap-2 rounded-full px-2.5 text-[11.5px] font-semibold transition ${
+                          active
+                            ? "bg-white/18 text-white ring-1 ring-[var(--accent)]"
+                            : "bg-white/[0.06] text-[var(--ink-soft)] hover:bg-white/12"
+                        }`}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 rounded-full ring-1 ring-black/30"
+                          style={{ backgroundColor: swatch.value }}
+                        />
+                        <span className="hidden sm:inline">{swatch.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingField>
+
+              <SettingField label="Text edge style">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: "cinema", label: "Cinema Stroke" },
+                      { id: "outline", label: "Outline" },
+                      { id: "shadow", label: "Drop shadow" },
+                      { id: "raised", label: "Raised" },
+                      { id: "none", label: "None" },
+                    ] as { id: SubtitleEdge; label: string }[]
+                  ).map((item) => (
+                    <ChoiceChip
+                      key={item.id}
+                      active={subtitles.edge === item.id}
+                      onClick={() => setSubtitles({ edge: item.id })}
+                    >
+                      {item.label}
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+
+              <SettingField label="Background backdrop">
+                <LightSegmented
+                  label="Subtitle background color"
+                  className="w-full"
+                  segments={[
+                    { id: "navy" as SubtitleBgColor, label: "Deep Navy" },
+                    { id: "black" as SubtitleBgColor, label: "Cinema Black" },
+                    { id: "glass" as SubtitleBgColor, label: "Liquid Glass" },
+                  ]}
+                  value={subtitles.bgColor}
+                  onChange={(bgColor) => setSubtitles({ bgColor })}
+                />
+              </SettingField>
+
+              <SettingField
+                label="Timing sync offset"
+                valueLabel={`${subtitles.offset >= 0 ? "+" : ""}${subtitles.offset.toFixed(2)}s`}
+                hint="Shift subtitles earlier or later if a track drifts"
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={-5}
+                    max={5}
+                    step={0.25}
+                    value={subtitles.offset}
+                    aria-label="Subtitle timing offset"
+                    onChange={(e) => setSubtitles({ offset: Number(e.target.value) })}
+                    className="glass-settings__range flex-1"
+                  />
+                  {subtitles.offset !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSubtitles({ offset: 0 })}
+                      className="press rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-white/20"
+                    >
+                      0s
+                    </button>
+                  )}
+                </div>
+              </SettingField>
+            </div>
+          </Card>
+        </section>
+
+        {/* ── 2. PLAYBACK ─────────────────────────────────────────────────── */}
+        <section id="playback" className="scroll-mt-24">
+          <Card
+            title="Playback"
+            meta="Controls, skipping, speed, and episode flow"
+            badge={
+              <IconBadge tone="ink">
+                <BsPlayBtnFill size={14} />
+              </IconBadge>
+            }
+          >
+            <div className="grid gap-4 md:grid-cols-2">
+              <SettingField label="Preferred streaming quality">
+                <div className="flex flex-wrap gap-1.5">
+                  {(["auto", 1080, 720, 480, 360] as QualityCap[]).map((q) => (
+                    <ChoiceChip
+                      key={String(q)}
+                      active={playback.preferredQuality === q}
+                      onClick={() => setPlayback({ preferredQuality: q })}
+                    >
+                      {q === "auto" ? "Auto" : `${q}p`}
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+
+              <SettingField label="Default playback speed">
+                <div className="flex flex-wrap gap-1.5">
+                  {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((sp) => (
+                    <ChoiceChip
+                      key={sp}
+                      active={playback.defaultSpeed === sp}
+                      onClick={() => setPlayback({ defaultSpeed: sp })}
+                    >
+                      {sp}×
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+
+              <SettingField label="Double-tap & arrow seek step">
+                <div className="flex flex-wrap gap-1.5">
+                  {([5, 10, 15, 30] as const).map((sec) => (
+                    <ChoiceChip
+                      key={sec}
+                      active={playback.seekStep === sec}
+                      onClick={() => setPlayback({ seekStep: sec })}
+                    >
+                      {sec}s
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+
+              <SettingField label="Up Next countdown">
+                <div className="flex flex-wrap gap-1.5">
+                  {([3, 5, 7, 10] as const).map((sec) => (
+                    <ChoiceChip
+                      key={sec}
+                      active={playback.upNextSeconds === sec}
+                      onClick={() => setPlayback({ upNextSeconds: sec })}
+                    >
+                      {sec}s
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+            </div>
+
+            <div className="mt-4 divide-y divide-white/[0.07] border-t border-white/[0.07] pt-1">
+              <SwitchRow
+                label="Auto-next episode"
+                hint="Show the Up Next countdown and advance automatically when an episode finishes"
+                checked={autoNext}
+                onChange={(val) => {
+                  setAutoNext(val);
+                  saveAutoNext(val);
+                }}
+              />
+              <SwitchRow
+                label="Resume where you left off"
+                hint="Remember exact playback timestamps for every episode locally"
+                checked={playback.resumePosition}
+                onChange={(resumePosition) => setPlayback({ resumePosition })}
+              />
+              <SwitchRow
+                label="Show Skip Intro / Outro buttons"
+                hint="Display a clean floating skip button when chapter timestamps exist"
+                checked={playback.showSkipButtons}
+                onChange={(showSkipButtons) => setPlayback({ showSkipButtons })}
+              />
+              <SwitchRow
+                label="Auto-skip Intro"
+                hint="Jump past the opening sequence automatically"
+                checked={playback.autoSkipIntro}
+                onChange={(autoSkipIntro) => setPlayback({ autoSkipIntro })}
+              />
+              <SwitchRow
+                label="Auto-skip Outro"
+                hint="Jump past the ending credits automatically"
+                checked={playback.autoSkipOutro}
+                onChange={(autoSkipOutro) => setPlayback({ autoSkipOutro })}
+              />
+              <SwitchRow
+                label="Prefetch next episode"
+                hint="Warm the next episode's direct stream in the background for instant transitions"
+                checked={playback.prefetchNext}
+                onChange={(prefetchNext) => setPlayback({ prefetchNext })}
+              />
+            </div>
+          </Card>
+        </section>
+
+        {/* ── 3. SERVERS & AD-FREE SHIELD ─────────────────────────────────── */}
+        <section id="servers" className="scroll-mt-24">
+          <Card
+            title="Servers & Ad-Free Shield"
+            meta="Universal Own Player and instant multi-server racing"
+            badge={
+              <IconBadge tone="accent">
+                <BsShieldCheck size={14} />
+              </IconBadge>
+            }
+          >
+            <div className="divide-y divide-white/[0.07]">
+              <SwitchRow
+                label="Use Zenkai's own player for all servers"
+                hint="Route every server choice into Zenkai's Liquid Glass player with zero popups or redirects"
+                checked={streaming.universalOwnPlayer}
+                onChange={(universalOwnPlayer) => setStreaming({ universalOwnPlayer })}
+              />
+              <SwitchRow
+                label="Strict ad-free mode"
+                hint="Never fall back to third-party embed pages if direct streams are temporarily unreachable"
+                checked={directOnly}
+                onChange={(val) => {
+                  setDirectOnly(val);
+                  saveDirectOnlyMode(val);
+                }}
+              />
+              <SwitchRow
+                label="Parallel ultra-fast server race"
+                hint="Query MegaPlay, MegaVid, Kuroko, Zokoanime, and XXIKU simultaneously in one request"
+                checked={streaming.parallelRace}
+                onChange={(parallelRace) => setStreaming({ parallelRace })}
+              />
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3.5">
+              <button
+                type="button"
+                onClick={() => {
+                  clearDirectStreamCache();
+                  push("Stream cache cleared", "success", { detail: "Next episode will re-race all direct servers." });
+                }}
+                className="press inline-flex items-center gap-2 rounded-full bg-white/[0.08] px-4 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/14"
+              >
+                <BsLightningChargeFill size={12} className="text-[var(--accent)]" />
+                Clear stream cache
+              </button>
+            </div>
+          </Card>
+        </section>
+
+        {/* ── 4. DOWNLOADS ────────────────────────────────────────────────── */}
+        <section id="downloads" className="scroll-mt-24">
+          <Card
+            title="Downloads"
+            meta="Parallel segment speed and default offline format"
+            badge={
+              <IconBadge tone="ink">
+                <BsCloudDownload size={14} />
+              </IconBadge>
+            }
+          >
+            <div className="grid gap-4 md:grid-cols-2">
+              <SettingField
+                label="Download speed engine"
+                hint="Turbo pulls up to 16 segments in parallel for maximum throughput"
+              >
+                <LightSegmented
+                  label="Download speed mode"
+                  className="w-full"
+                  segments={[
+                    { id: "turbo" as DownloadSpeedMode, label: "Turbo (16×)" },
+                    { id: "balanced" as DownloadSpeedMode, label: "Balanced (12×)" },
+                    { id: "saver" as DownloadSpeedMode, label: "Saver (6×)" },
+                  ]}
+                  value={downloads.speedMode}
+                  onChange={(speedMode) => setDownloads({ speedMode })}
+                />
+              </SettingField>
+
+              <SettingField label="Default download quality">
+                <div className="flex flex-wrap gap-1.5">
+                  {(["auto", 1080, 720, 480, 360] as QualityCap[]).map((q) => (
+                    <ChoiceChip
+                      key={String(q)}
+                      active={downloads.defaultQuality === q}
+                      onClick={() => setDownloads({ defaultQuality: q })}
+                    >
+                      {q === "auto" ? "Auto" : `${q}p`}
+                    </ChoiceChip>
+                  ))}
+                </div>
+              </SettingField>
+            </div>
+
+            <div className="mt-4 border-t border-white/[0.07] pt-1">
+              <SwitchRow
+                label="Include matching subtitles (.vtt)"
+                hint="Automatically bundle the preferred subtitle track beside downloaded episodes"
+                checked={downloads.includeSubtitles}
+                onChange={(includeSubtitles) => setDownloads({ includeSubtitles })}
+              />
+            </div>
+          </Card>
+        </section>
+
+        {/* ── 5. APPEARANCE & PERFORMANCE ─────────────────────────────────── */}
+        <section id="appearance" className="scroll-mt-24">
+          <Card
+            title="Appearance & Performance"
+            meta="Liquid Glass material depth and ultra-fast Lite mode"
+            badge={
+              <IconBadge tone="accent">
+                <BsDropletHalf size={14} />
+              </IconBadge>
+            }
+          >
+            <div className="grid gap-4 md:grid-cols-2">
+              <SettingField label="Glass tint" valueLabel={`${tint}%`}>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={tint}
+                  aria-label="Liquid Glass tint"
+                  onChange={(e) => setTint(Number(e.target.value))}
+                  className="glass-settings__range mt-1 w-full"
+                />
+              </SettingField>
+
+              <SettingField
+                label="Launch animation"
+                hint="Adaptive 3D optical light-sweep intro matching your active wallpaper and Zenkai emblem"
+              >
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setReplayIntro(true)}
+                    className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-3.5 py-2 text-[12px] font-semibold text-[#0a0b0e] transition hover:brightness-95"
+                  >
+                    <BsPlayBtnFill size={12} />
+                    Replay launch intro
+                  </button>
+                </div>
+              </SettingField>
+            </div>
+
+            <div className="mt-4">
+              <SettingField
+                label="Gradient wallpaper & logo edition"
+                hint="Each theme pairs a custom gradient backdrop with its own bespoke 3D Zenkai emblem and favicon"
+              >
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                  {WALLPAPER_OPTIONS.map((option) => {
+                    const active = wallpaper === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setWallpaper(option.id)}
+                        className={`press group rounded-[14px] p-1.5 text-left transition ${
+                          active
+                            ? "bg-white/14 ring-1 ring-[#7eb8ff]"
+                            : "bg-white/[0.04] ring-1 ring-white/[0.08] hover:bg-white/[0.09]"
+                        }`}
+                      >
+                        <span
+                          className="relative flex h-14 w-full items-center justify-center overflow-hidden rounded-[10px] ring-1 ring-white/15 transition group-hover:scale-[1.02]"
+                          style={{ background: option.swatch }}
+                        >
+                          <Logo wallpaperOverride={option.id} className="h-9 w-9 shadow-lg" />
+                        </span>
+                        <span className="mt-1.5 block px-1 text-[12px] font-semibold text-[var(--ink)]">
+                          {option.label}
+                        </span>
+                        <span className="block px-1 text-[10px] leading-tight text-[var(--ink-faint)]">
+                          {option.tagline}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingField>
+            </div>
+
+            <div className="mt-4 divide-y divide-white/[0.07] border-t border-white/[0.07] pt-1">
+              <SwitchRow
+                label="Optical edge refraction"
+                hint="Subtle glass lens refraction along floating panels and navigation"
+                checked={optics && !performance.liteGlass}
+                onChange={(val) => {
+                  if (val && performance.liteGlass) setPerformance({ liteGlass: false });
+                  setOptics(val);
+                }}
+              />
+              <SwitchRow
+                label="Ambient Cinema Glow"
+                hint="Softly bathes the area around the player in the anime's atmosphere on desktop"
+                checked={performance.ambientGlow && !performance.liteGlass}
+                onChange={(ambientGlow) => setPerformance({ ambientGlow })}
+              />
+              <SwitchRow
+                label="Ultra-Fast Performance Mode (Lite Glass)"
+                hint="Reduces backdrop blur overhead for maximum frame rates on older phones and laptops"
+                checked={performance.liteGlass}
+                onChange={(liteGlass) => setPerformance({ liteGlass })}
+              />
+            </div>
+          </Card>
+        </section>
+        {replayIntro && (
+          <BrandIntro forcePlay onComplete={() => setReplayIntro(false)} />
+        )}
+
+        {/* ── 6. DATA & BACKUP ────────────────────────────────────────────── */}
+        <section id="data" className="scroll-mt-24">
+          <Card
+            title="Data & Backup"
+            meta="Everything lives locally on your device — export or move anytime"
+            badge={
+              <IconBadge tone="ink">
+                <BsSliders size={14} />
+              </IconBadge>
+            }
+          >
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={exportJson}
+                className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-2.5 text-[12.5px] font-semibold text-[#0a0b0e] transition hover:brightness-95"
+              >
+                <BsDownload size={13} />
+                Export settings (.json)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="press inline-flex items-center gap-2 rounded-full bg-white/[0.09] px-4 py-2.5 text-[12.5px] font-semibold text-[var(--ink)] transition hover:bg-white/16"
+              >
+                <BsUpload size={13} />
+                Import settings
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleImportFile(e)}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearAllResumeTimes();
+                  push("Saved episode timestamps cleared", "info");
+                }}
+                className="press inline-flex items-center gap-2 rounded-full bg-white/[0.06] px-4 py-2.5 text-[12.5px] font-semibold text-[var(--ink-soft)] transition hover:bg-white/12 hover:text-[var(--ink)]"
+              >
+                Clear resume positions
+              </button>
+            </div>
+          </Card>
+        </section>
+      </div>
+    </PageShell>
+  );
+}
+
+/* ── Local form primitives ─────────────────────────────────────────────── */
+
+function SettingField({
+  label,
+  valueLabel,
+  hint,
+  children,
+}: {
+  label: string;
+  valueLabel?: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-[16px] bg-white/[0.035] p-3.5 ring-1 ring-white/[0.06]">
+      <div className="mb-2 flex items-baseline justify-between gap-2">
+        <span className="text-[12.5px] font-semibold text-[var(--ink)]">{label}</span>
+        {valueLabel && (
+          <span className="tnum text-[11.5px] font-semibold text-[var(--accent)]">{valueLabel}</span>
+        )}
+      </div>
+      {children}
+      {hint && <p className="mt-2 text-[11px] leading-snug text-[var(--ink-faint)]">{hint}</p>}
+    </div>
+  );
+}
+
+function ChoiceChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`press rounded-full px-3 py-1.5 text-[12px] font-semibold transition ${
+        active
+          ? "bg-[var(--ink)] text-[#0a0b0e]"
+          : "bg-white/[0.07] text-[var(--ink-soft)] hover:bg-white/14 hover:text-[var(--ink)]"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function SwitchRow({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center justify-between gap-4 py-3 text-left transition hover:opacity-95"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13.5px] font-semibold text-[var(--ink)]">{label}</span>
+        <span className="mt-0.5 block text-[11.5px] leading-snug text-[var(--ink-faint)]">{hint}</span>
+      </span>
+      <span className="liquid-switch shrink-0 scale-[0.84]" aria-hidden="true">
+        <span className="liquid-switch__thumb" />
+      </span>
+    </button>
+  );
+}

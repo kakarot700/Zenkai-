@@ -1,0 +1,81 @@
+name: CI
+
+# Every push and every pull request. Before this existed, "the tests pass" was
+# a local ritual: 178 unit tests and a 3 MB build that nothing ever ran.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  # A new push to the same branch supersedes the run in flight.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Types, lint, unit tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # `tsc` covers src/ and api/; the second pass covers the tests, which
+      # used to drift silently because tsconfig never included them.
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Typecheck tests
+        run: npm run typecheck:tests
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # A build that quietly inlines a lazy library or a poster is a
+      # regression the numbers catch and review does not.
+      - name: Report bundle size
+        run: node scripts/bundle-report.mjs
+
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright
+        run: npm run test:e2e
+        env:
+          CHROMIUM_PATH: ${{ steps.chromium.outputs.path }}
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report
+          retention-days: 7
+          if-no-files-found: ignore
