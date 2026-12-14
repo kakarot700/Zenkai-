@@ -1,16 +1,16 @@
 {
-  "versionName": "1.1.0",
-  "versionCode": 3,
-  "apkFileName": "zenkai-latest.apk",
+  "versionName": "1.1.1",
+  "versionCode": 4,
+  "apkFileName": "zenkai-1.1.1.apk",
   "apkUrl": "https://zenkai-roan.vercel.app/api/android-release?download=1",
   "releasePageUrl": "https://zenkai-roan.vercel.app",
   "minAndroid": "7.0+",
-  "sizeBytes": 8736988,
-  "sha256": "572c63dc161708e60889cb0a5bb946c8ec2226fb457ff1f4fd7f43afffebc636",
-  "publishedAt": "2026-12-14T11:24:23Z",
+  "sizeBytes": 8737054,
+  "sha256": "c020720c68e29cd635359e5a5a7fca1c9dade565e7abedabe1869cad086794b3",
+  "publishedAt": "2026-12-14T11:45:21.912Z",
   "notes": [
-    "Signed Zenkai Android 1.1.0 release build.",
-    "Download directly from the official Zenkai website.",
-    "Open the downloaded APK and confirm Install on Android."
+    "Signed Zenkai Android 1.1.1 release build with Capacitor startup listener compatibility fix.",
+    "Includes official Zenkai update endpoint in the trusted native updater.",
+    "Download directly from the official Zenkai website."
   ]
 }

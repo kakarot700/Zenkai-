@@ -13,6 +13,7 @@ import {
 } from "@/lib/androidUpdater";
 import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
 import useToasts from "@/lib/toast";
+import { normalizeListenerRegistration } from "@/lib/capacitorListener";
 
 interface CapacitorAppPlugin {
   addListener?: (
@@ -58,8 +59,10 @@ export default function AndroidRuntimeBridge() {
     let active = true;
     let removeListener: (() => void) | undefined;
 
-    void appPlugin
-      .addListener("backButton", ({ canGoBack }) => {
+    // Some WebView/Capacitor bridge combinations expose a listener handle
+    // synchronously, while others return a Promise. Normalize both shapes.
+    void normalizeListenerRegistration(
+      appPlugin.addListener("backButton", ({ canGoBack }) => {
         const openDialog = document.querySelector<HTMLDialogElement>("dialog[open]");
         if (openDialog) {
           openDialog.dispatchEvent(new Event("cancel", { cancelable: true }));
@@ -73,6 +76,7 @@ export default function AndroidRuntimeBridge() {
           void appPlugin.exitApp?.();
         }
       })
+    )
       .then((handle) => {
         if (!active) {
           void handle.remove();

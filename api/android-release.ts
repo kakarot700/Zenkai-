@@ -1,7 +1,7 @@
 // Public Zenkai Android release metadata and direct APK redirect.
 //
-// The source repository stays private. GitHub Actions publishes the APK into
-// public/downloads, which Vercel serves as a normal public static asset.
+// The source repository stays private. Signed releases are published to
+// Vercel Blob and served through this first-party download endpoint.
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 interface ReleasePayload {
@@ -22,13 +22,13 @@ interface ReleasePayload {
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
 const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
-const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-latest.apk";
+const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-1.1.1.apk";
 const CACHE_TTL_MS = 60_000;
 const FALLBACK: ReleasePayload = {
   ok: true,
-  versionName: "1.1.0",
-  versionCode: 2,
-  apkFileName: "zenkai-latest.apk",
+  versionName: "1.1.1",
+  versionCode: 4,
+  apkFileName: "zenkai-1.1.1.apk",
   apkUrl: APK_URL,
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
@@ -62,10 +62,15 @@ async function resolveRelease(): Promise<ReleasePayload> {
     const notes = Array.isArray(raw.notes)
       ? raw.notes.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 6)
       : FALLBACK.notes;
+    const apkFileName =
+      typeof raw.apkFileName === "string" && /^[A-Za-z0-9_.-]+\.apk$/i.test(raw.apkFileName.trim())
+        ? raw.apkFileName.trim()
+        : FALLBACK.apkFileName;
     const value: ReleasePayload = {
       ...FALLBACK,
       versionName,
       versionCode,
+      apkFileName,
       sizeBytes:
         typeof raw.sizeBytes === "number" && Number.isSafeInteger(raw.sizeBytes) && raw.sizeBytes > 0
           ? raw.sizeBytes
