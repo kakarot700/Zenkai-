@@ -57,7 +57,7 @@ async function resolveRelease(): Promise<ReleasePayload> {
       ? raw.notes.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 6)
       : FALLBACK.notes;
     const apkFileName =
-      typeof raw.apkFileName === "string" && /^[\\w.-]+\\.apk$/i.test(raw.apkFileName.trim())
+      typeof raw.apkFileName === "string" && /^[A-Za-z0-9_.-]+\.apk$/i.test(raw.apkFileName.trim())
         ? raw.apkFileName.trim()
         : FALLBACK.apkFileName;
     return {
