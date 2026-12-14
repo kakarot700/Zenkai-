@@ -45,9 +45,9 @@ export const FALLBACK_ANDROID_RELEASE: AndroidReleaseInfo = {
   versionName: "1.1.0",
   versionCode: 2,
   apkFileName: "zenkai-latest.apk",
-  apkUrl: "https://github.com/kakarot700/Ani-web/releases/latest/download/zenkai-latest.apk",
+  apkUrl: "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk",
   downloadUrl: "/api/android-release?download=1",
-  releasePageUrl: "https://github.com/kakarot700/Ani-web/releases/latest",
+  releasePageUrl: "https://zenkai-roan.vercel.app",
   minAndroid: "7.0+",
   sizeBytes: null,
   publishedAt: null,
@@ -59,12 +59,7 @@ export const FALLBACK_ANDROID_RELEASE: AndroidReleaseInfo = {
   source: "manifest",
 };
 
-const TRUSTED_APK_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "raw.githubusercontent.com",
-]);
+const TRUSTED_APK_HOSTS = new Set(["zenkai-roan.vercel.app"]);
 
 /** Compare two semantic versions like "1.2.0" vs "1.1.9". Returns 1, 0, or -1. */
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {
@@ -250,29 +245,28 @@ export async function fetchLatestAndroidRelease(
   signal?: AbortSignal
 ): Promise<AndroidReleaseInfo> {
   const host = typeof window !== "undefined" ? window.location.hostname : null;
-  try {
-    const res = await fetch("/api/android-release", {
-      signal,
-      headers: { accept: "application/json" },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return parseReleaseManifest(data, host);
+  const nativeAndroid =
+    typeof window !== "undefined" &&
+    isCapacitorAndroid(window as unknown as RuntimeWindowLike);
+  // Native Capacitor assets use a local WebView origin. Query the public
+  // website so older installed APKs receive the current release metadata.
+  const endpoints = nativeAndroid
+    ? ["https://zenkai-roan.vercel.app/api/android-release"]
+    : ["/api/android-release", "/android-release.json"];
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        signal,
+        headers: { accept: "application/json" },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return parseReleaseManifest(data, host);
+      }
+    } catch {
+      // Try the next metadata source before using the safe bundled fallback.
     }
-  } catch {
-    // Fallback to static manifest bundled with the app
-  }
-  try {
-    const res = await fetch("/android-release.json", {
-      signal,
-      headers: { accept: "application/json" },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return parseReleaseManifest(data, host);
-    }
-  } catch {
-    // Offline fallback
   }
   return FALLBACK_ANDROID_RELEASE;
 }
