@@ -1,14 +1,16 @@
 {
   "versionName": "1.1.0",
-  "versionCode": 2,
+  "versionCode": 3,
   "apkFileName": "zenkai-latest.apk",
-  "apkUrl": "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk",
+  "apkUrl": "https://zenkai-roan.vercel.app/api/android-release?download=1",
   "releasePageUrl": "https://zenkai-roan.vercel.app",
   "minAndroid": "7.0+",
-  "sizeBytes": null,
-  "publishedAt": null,
+  "sizeBytes": 8736988,
+  "sha256": "572c63dc161708e60889cb0a5bb946c8ec2226fb457ff1f4fd7f43afffebc636",
+  "publishedAt": "2026-12-14T11:24:23Z",
   "notes": [
-    "Direct APK download hosted on the official Zenkai website.",
+    "Signed Zenkai Android 1.1.0 release build.",
+    "Download directly from the official Zenkai website.",
     "Open the downloaded APK and confirm Install on Android."
   ]
 }

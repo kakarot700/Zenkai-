@@ -2,7 +2,8 @@
 // The APK itself is served by the public Vercel static-asset URL.
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
-const APK_URL = `${SITE_ORIGIN}/downloads/zenkai-latest.apk`;
+const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
+const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-latest.apk";
 
 interface ReleasePayload {
   ok: true;
@@ -89,7 +90,7 @@ export async function onRequest(context: { request: Request }): Promise<Response
   const url = new URL(request.url);
   if (url.searchParams.get("download") === "1") {
     try {
-      const check = await fetch(APK_URL, {
+      const check = await fetch(APK_BLOB_URL, {
         method: "HEAD",
         cache: "no-store",
         signal: AbortSignal.timeout(4_000),
@@ -110,7 +111,7 @@ export async function onRequest(context: { request: Request }): Promise<Response
         { status: 503, headers }
       );
     }
-    headers.set("location", APK_URL);
+    headers.set("location", APK_BLOB_URL);
     headers.set("cache-control", "no-store");
     return new Response(null, { status: 302, headers });
   }

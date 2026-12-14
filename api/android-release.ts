@@ -21,7 +21,8 @@ interface ReleasePayload {
 
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
-const APK_URL = `${SITE_ORIGIN}/downloads/zenkai-latest.apk`;
+const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
+const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-latest.apk";
 const CACHE_TTL_MS = 60_000;
 const FALLBACK: ReleasePayload = {
   ok: true,
@@ -101,7 +102,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const parsed = new URL(req.url ?? "/api/android-release", SITE_ORIGIN);
   if (parsed.searchParams.get("download") === "1") {
     try {
-      const check = await fetch(APK_URL, {
+      const check = await fetch(APK_BLOB_URL, {
         method: "HEAD",
         cache: "no-store",
         signal: AbortSignal.timeout(4_000),
@@ -124,7 +125,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end(JSON.stringify({ ok: false, error: "The APK download is temporarily unavailable. Please try again shortly." }));
       return;
     }
-    res.writeHead(302, { ...headers, location: APK_URL, "cache-control": "no-store" });
+    res.writeHead(302, { ...headers, location: APK_BLOB_URL, "cache-control": "no-store" });
     res.end();
     return;
   }
