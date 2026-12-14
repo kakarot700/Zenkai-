@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   compareVersions,
+  FALLBACK_ANDROID_RELEASE,
   formatApkSize,
   getOneClickApkDownloadUrl,
   isSafeApkDownloadUrl,
@@ -88,4 +89,25 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
     "https://github.com/kakarot700/Ani-web/releases/latest/download/zenkai-latest.apk"
   );
   assert.equal(untrusted.apkFileName, "zenkai-latest.apk");
+});
+
+test("official APKs are hosted on Zenkai, not on GitHub", () => {
+  assert.equal(
+    FALLBACK_ANDROID_RELEASE.apkUrl,
+    "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk"
+  );
+  assert.equal(
+    FALLBACK_ANDROID_RELEASE.releasePageUrl,
+    "https://zenkai-roan.vercel.app"
+  );
+  assert.equal(
+    isSafeApkDownloadUrl("https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk"),
+    true
+  );
+  assert.equal(
+    isSafeApkDownloadUrl(
+      "https://github.com/kakarot700/Zenkai-/releases/latest/download/zenkai-latest.apk"
+    ),
+    false
+  );
 });
