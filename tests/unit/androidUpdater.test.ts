@@ -44,7 +44,7 @@ test("isUpdateAvailable prefers versionCode and falls back to versionName", () =
 test("isSafeApkDownloadUrl allows the official Zenkai host and blocks other hosts", () => {
   assert.equal(
     isSafeApkDownloadUrl(
-      "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk"
+      "https://zenkai-roan.vercel.app/api/android-release?download=1"
     ),
     true
   );
@@ -86,7 +86,7 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
   });
   assert.equal(
     untrusted.apkUrl,
-    "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk"
+    "https://zenkai-roan.vercel.app/api/android-release?download=1"
   );
   assert.equal(untrusted.apkFileName, "zenkai-latest.apk");
 });
@@ -94,14 +94,14 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
 test("official APKs are hosted on Zenkai, not on GitHub", () => {
   assert.equal(
     FALLBACK_ANDROID_RELEASE.apkUrl,
-    "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk"
+    "https://zenkai-roan.vercel.app/api/android-release?download=1"
   );
   assert.equal(
     FALLBACK_ANDROID_RELEASE.releasePageUrl,
     "https://zenkai-roan.vercel.app"
   );
   assert.equal(
-    isSafeApkDownloadUrl("https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk"),
+    isSafeApkDownloadUrl("https://zenkai-roan.vercel.app/api/android-release?download=1"),
     true
   );
   assert.equal(
