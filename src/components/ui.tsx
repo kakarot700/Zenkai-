@@ -5,7 +5,7 @@
 //  Optical materials live in liquid-glass.css and LiquidGlassSystem.
 // ─────────────────────────────────────────────────────────────
 import React from "react";
-import { BsArrowUp, BsCheckLg, BsMicFill, BsSearch } from "react-icons/bs";
+import { BsArrowUp, BsCheckLg, BsMicFill, BsMicMuteFill, BsSearch } from "react-icons/bs";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { cn } from "@/utils/cn";
 
@@ -450,15 +450,23 @@ export const Composer: React.FC<{
         aria-label={placeholder}
         className="min-w-0 flex-1 bg-transparent text-[14.5px] text-white placeholder-white/50 outline-none"
       />
-      {voice.supported && <button
-        type="button"
-        aria-label={voice.listening ? "Stop voice search" : "Voice search"}
-        aria-pressed={voice.listening}
-        className="liquid-composer__voice press flex shrink-0 items-center justify-center rounded-full text-white/80 transition hover:text-white"
-        onClick={voice.toggle}
-      >
-        <BsMicFill size={13} />
-      </button>}
+      {voice.supported && (
+        <button
+          type="button"
+          data-testid="composer-voice-button"
+          aria-label={voice.listening ? "Stop voice search" : "Voice search"}
+          aria-pressed={voice.listening}
+          className={cn(
+            "liquid-composer__voice press flex shrink-0 items-center justify-center rounded-full transition",
+            voice.listening
+              ? "animate-pulse bg-[var(--accent)]/30 text-white ring-2 ring-[var(--accent)]/60"
+              : "text-white/80 hover:text-white"
+          )}
+          onClick={voice.toggle}
+        >
+          {voice.listening ? <BsMicMuteFill size={13} /> : <BsMicFill size={13} />}
+        </button>
+      )}
       <button
         type="submit"
         aria-label={actionLabel}

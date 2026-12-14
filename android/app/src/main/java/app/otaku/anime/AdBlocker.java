@@ -155,6 +155,7 @@ public final class AdBlocker {
     );
 
     private static final Set<String> SAFE_EXTERNAL_HOSTS = new HashSet<>(Arrays.asList(
+        "zenkai-roan.vercel.app",
         "anilist.co",
         "myanimelist.net",
         "youtube.com",

@@ -8,20 +8,19 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { corsFor, rateLimit } from "../src/server/guard.js";
+import { applyCorsHeaders, handleCorsPreflight, rateLimit } from "../src/server/guard.js";
 import { audioContentDisposition, buildThemeAudio } from "../src/lib/themeAudio.js";
 
 export const config = { maxDuration: 60 };
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
-  const cors = corsFor(req);
-  res.setHeader("access-control-allow-origin", cors);
+  if (handleCorsPreflight(req, res, "GET, OPTIONS")) return;
+  applyCorsHeaders(req, res);
   res.setHeader("x-content-type-options", "nosniff");
-  if (cors !== "*") res.setHeader("vary", "origin");
 
   if (req.method !== "GET") {
     res.statusCode = 405;
-    res.setHeader("allow", "GET");
+    res.setHeader("allow", "GET, OPTIONS");
     res.end("Method not allowed");
     return;
   }

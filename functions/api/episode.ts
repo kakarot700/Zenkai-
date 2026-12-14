@@ -6,6 +6,7 @@ import {
   edgeBaseHeaders,
   edgeFetchUpstream,
   edgeJson,
+  edgePreflight,
   edgeTargetUrl,
   edgeUpstreamHeaders,
   type EdgeContext,
@@ -41,10 +42,13 @@ const edgeFetch: typeof fetch = async (input, init) => {
 
 export async function onRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context;
+  if (request.method === "OPTIONS") {
+    return edgePreflight(request, env, "GET, OPTIONS");
+  }
   const headers = edgeBaseHeaders(request, env);
 
   if (request.method !== "GET" && request.method !== "HEAD") {
-    headers.set("allow", "GET");
+    headers.set("allow", "GET, OPTIONS");
     return new Response("Method not allowed", { status: 405, headers });
   }
 

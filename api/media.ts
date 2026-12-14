@@ -12,7 +12,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
-import { corsFor, isPublicHost, rateLimit } from "../src/server/guard.js";
+import { applyCorsHeaders, handleCorsPreflight, isPublicHost, rateLimit } from "../src/server/guard.js";
 
 /**
  * Names that never leave the machine, whatever they resolve to. This is the
@@ -222,14 +222,13 @@ export function disguisedMediaType(body: ArrayBuffer): "video/mp2t" | "video/mp4
 }
 
 async function serveMedia(req: IncomingMessage, res: ServerResponse) {
-  const cors = corsFor(req);
-  res.setHeader("access-control-allow-origin", cors);
+  if (handleCorsPreflight(req, res, "GET, HEAD, OPTIONS")) return;
+  applyCorsHeaders(req, res);
   res.setHeader("x-content-type-options", "nosniff");
-  if (cors !== "*") res.setHeader("vary", "origin");
 
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.statusCode = 405;
-    res.setHeader("allow", "GET, HEAD");
+    res.setHeader("allow", "GET, HEAD, OPTIONS");
     res.end("Method not allowed");
     return;
   }

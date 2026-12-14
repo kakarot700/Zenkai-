@@ -2,15 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
   BsArrowCounterclockwise,
+  BsArrowRepeat,
   BsBadgeCcFill,
+  BsCheckCircleFill,
+  BsCloudArrowDown,
   BsCloudDownload,
   BsDatabase,
   BsDownload,
   BsDropletHalf,
+  BsImage,
   BsLightningChargeFill,
+  BsPhone,
   BsPlayBtnFill,
   BsShieldCheck,
   BsSliders,
+  BsTrash,
   BsUpload,
 } from "react-icons/bs";
 import PageShell from "@/components/PageShell";
@@ -21,6 +27,13 @@ import useGlassPreferences, {
   WALLPAPER_OPTIONS,
   isGlassWallpaper,
 } from "@/lib/glassPreferences";
+import {
+  clearCustomWallpaper,
+  getCachedCustomWallpaperUrl,
+  loadCustomWallpaper,
+  saveCustomWallpaperFile,
+  subscribeCustomWallpaper,
+} from "@/lib/customWallpaper";
 import usePlayerSettings, {
   SUBTITLE_COLORS,
   SUBTITLE_PRESETS,
@@ -41,6 +54,20 @@ import {
   saveDirectOnlyMode,
 } from "@/lib/directStream";
 import { getAutoNext, saveAutoNext } from "@/server/stream";
+import { saveBlobAsync } from "@/lib/download";
+import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
+import {
+  BUNDLED_ANDROID_VERSION,
+  FALLBACK_ANDROID_RELEASE,
+  fetchLatestAndroidRelease,
+  getInstalledAndroidVersion,
+  isUpdateAvailable,
+  subscribeAndroidUpdateProgress,
+  triggerNativeApkUpdate,
+  type AndroidReleaseInfo,
+  type AndroidUpdateProgress,
+  type InstalledAndroidVersion,
+} from "@/lib/androidUpdater";
 import useToasts from "@/lib/toast";
 
 const SAMPLE_LINES = [
@@ -67,12 +94,65 @@ export default function SettingsPage() {
   const importSettings = usePlayerSettings((s) => s.importSettings);
   const resetPlayerSettings = usePlayerSettings((s) => s.resetAll);
 
-  const { tint, optics, wallpaper, setTint, setOptics, setWallpaper, reset: resetGlass } =
-    useGlassPreferences();
+  const {
+    tint,
+    optics,
+    wallpaper,
+    customWallpaperActive,
+    customWallpaperName,
+    customWallpaperDim,
+    setTint,
+    setOptics,
+    setWallpaper,
+    setCustomWallpaperActive,
+    setCustomWallpaperDim,
+    reset: resetGlass,
+  } = useGlassPreferences();
+
+  const wallpaperInputRef = useRef<HTMLInputElement>(null);
+  const [customPhotoUrl, setCustomPhotoUrl] = useState<string | null>(getCachedCustomWallpaperUrl);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [directOnly, setDirectOnly] = useState<boolean>(getDirectOnlyMode);
   const [autoNext, setAutoNext] = useState<boolean>(getAutoNext);
   const [replayIntro, setReplayIntro] = useState(false);
+  const inAndroidApp =
+    typeof window !== "undefined" &&
+    isCapacitorAndroid(window as unknown as RuntimeWindowLike);
+
+  useEffect(() => {
+    const unsub = subscribeCustomWallpaper((url) => setCustomPhotoUrl(url));
+    if (!getCachedCustomWallpaperUrl()) {
+      void loadCustomWallpaper().then((url) => {
+        if (url) setCustomPhotoUrl(url);
+      });
+    }
+    return unsub;
+  }, []);
+
+  const handleCustomPhotoChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const saved = await saveCustomWallpaperFile(file);
+      setCustomWallpaperActive(true, saved.label);
+      push("Main page wallpaper updated", "success", { detail: saved.label });
+    } catch (err) {
+      push("Couldn't set wallpaper", "error", {
+        detail: err instanceof Error ? err.message : "Try another image.",
+      });
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleRemoveCustomPhoto = async () => {
+    await clearCustomWallpaper();
+    setCustomWallpaperActive(false, null);
+    push("Custom wallpaper removed", "info");
+  };
 
   useEffect(() => {
     const hash = location.hash.replace(/^#/, "");
@@ -91,7 +171,7 @@ export default function SettingsPage() {
         ? "top-1/2 -translate-y-1/2"
         : "bottom-4";
 
-  const exportJson = () => {
+  const exportJson = async () => {
     const payload = {
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -101,15 +181,12 @@ export default function SettingsPage() {
       autoNext,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "zenkai-settings.json";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    push("Settings exported", "success", { detail: "Saved as zenkai-settings.json" });
+    try {
+      await saveBlobAsync(blob, "zenkai-settings.json");
+      push("Settings exported", "success", { detail: "Saved as zenkai-settings.json" });
+    } catch {
+      push("Couldn't export settings", "error");
+    }
   };
 
   const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -176,6 +253,9 @@ export default function SettingsPage() {
           { id: "downloads", label: "Downloads", icon: <BsCloudDownload size={12} /> },
           { id: "appearance", label: "Appearance & Speed", icon: <BsDropletHalf size={12} /> },
           { id: "data", label: "Data & Backup", icon: <BsDatabase size={12} /> },
+          ...(inAndroidApp
+            ? [{ id: "app-updates", label: "App Updates", icon: <BsPhone size={12} /> }]
+            : []),
         ].map((item) => (
           <button
             key={item.id}
@@ -713,7 +793,7 @@ export default function SettingsPage() {
               >
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
                   {WALLPAPER_OPTIONS.map((option) => {
-                    const active = wallpaper === option.id;
+                    const active = !customWallpaperActive && wallpaper === option.id;
                     return (
                       <button
                         key={option.id}
@@ -742,6 +822,84 @@ export default function SettingsPage() {
                     );
                   })}
                 </div>
+              </SettingField>
+            </div>
+
+            <div className="mt-4">
+              <SettingField
+                label="Custom photo wallpaper"
+                hint="Upload any photo from your phone or computer to use as the live main-page background behind Liquid Glass"
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  {customPhotoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomWallpaperActive(true)}
+                      aria-pressed={customWallpaperActive}
+                      className={`relative h-14 w-24 shrink-0 overflow-hidden rounded-[10px] ring-2 transition ${
+                        customWallpaperActive ? "ring-[#7eb8ff]" : "ring-white/15 opacity-80 hover:opacity-100"
+                      }`}
+                    >
+                      <img src={customPhotoUrl} alt="Uploaded wallpaper" className="h-full w-full object-cover" />
+                    </button>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => wallpaperInputRef.current?.click()}
+                      disabled={uploadingPhoto}
+                      className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-3.5 py-2 text-[12px] font-semibold text-[#0a0b0e] transition hover:brightness-95 disabled:opacity-60"
+                    >
+                      <BsImage size={12} />
+                      {uploadingPhoto ? "Optimizing…" : customPhotoUrl ? "Change photo" : "Upload photo"}
+                    </button>
+                    {customPhotoUrl && !customWallpaperActive && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomWallpaperActive(true)}
+                        className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.1] px-3 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/18"
+                      >
+                        Apply photo
+                      </button>
+                    )}
+                    {customPhotoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveCustomPhoto()}
+                        className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-2 text-[12px] font-semibold text-[var(--ink-soft)] transition hover:bg-white/14 hover:text-white"
+                      >
+                        <BsTrash size={11} />
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={wallpaperInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="Upload custom wallpaper photo"
+                    onChange={(e) => void handleCustomPhotoChange(e)}
+                    className="hidden"
+                  />
+                </div>
+                {customPhotoUrl && customWallpaperActive && (
+                  <div className="mt-3 max-w-sm">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--ink-soft)]">
+                      <span>{customWallpaperName || "Custom photo"} · Dimming overlay</span>
+                      <span className="tnum font-semibold text-[var(--accent)]">{customWallpaperDim}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={75}
+                      step={5}
+                      value={customWallpaperDim}
+                      aria-label="Custom wallpaper dimming overlay"
+                      onChange={(e) => setCustomWallpaperDim(Number(e.target.value))}
+                      className="glass-settings__range mt-1 w-full"
+                    />
+                  </div>
+                )}
               </SettingField>
             </div>
 
@@ -788,7 +946,7 @@ export default function SettingsPage() {
             <div className="flex flex-wrap gap-2.5">
               <button
                 type="button"
-                onClick={exportJson}
+                onClick={() => void exportJson()}
                 className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-2.5 text-[12.5px] font-semibold text-[#0a0b0e] transition hover:brightness-95"
               >
                 <BsDownload size={13} />
@@ -824,8 +982,172 @@ export default function SettingsPage() {
             </div>
           </Card>
         </section>
+
+        {inAndroidApp && <AndroidUpdatesSection />}
       </div>
     </PageShell>
+  );
+}
+
+function AndroidUpdatesSection() {
+  const push = useToasts((s) => s.push);
+  const [installedVer, setInstalledVer] = useState<InstalledAndroidVersion>(BUNDLED_ANDROID_VERSION);
+  const [release, setRelease] = useState<AndroidReleaseInfo>(FALLBACK_ANDROID_RELEASE);
+  const [checking, setChecking] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [progress, setProgress] = useState<AndroidUpdateProgress | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void getInstalledAndroidVersion().then((ver) => {
+      if (alive) setInstalledVer(ver);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    void subscribeAndroidUpdateProgress((event) => {
+      setProgress(event);
+      if (event.phase === "error") setUpdating(false);
+    }).then((fn) => {
+      dispose = fn;
+    });
+    return () => {
+      dispose?.();
+    };
+  }, []);
+
+  const hasUpdate = isUpdateAvailable(installedVer, release);
+
+  const checkUpdates = async () => {
+    setChecking(true);
+    try {
+      const [latest, current] = await Promise.all([
+        fetchLatestAndroidRelease(),
+        getInstalledAndroidVersion(),
+      ]);
+      setRelease(latest);
+      setInstalledVer(current);
+      setChecked(true);
+      if (isUpdateAvailable(current, latest)) {
+        push(`Zenkai v${latest.versionName} is available`, "success");
+      } else {
+        push(`Zenkai is up to date (v${current.versionName})`, "info");
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const installUpdate = async () => {
+    setUpdating(true);
+    setProgress({ phase: "downloading", progress: 5, downloadedBytes: 0, totalBytes: 0 });
+    try {
+      const res = await triggerNativeApkUpdate(release);
+      if (res.status === "permission_required") {
+        push("Allow installs from Zenkai in Android settings, then tap Update again", "info");
+        setUpdating(false);
+        setProgress(null);
+      } else if (res.status === "installing") {
+        push("Opening Android installer…", "success");
+        setUpdating(false);
+      } else {
+        setUpdating(false);
+        setProgress(null);
+      }
+    } catch (err) {
+      push("Update failed", "error", {
+        detail: err instanceof Error ? err.message : undefined,
+      });
+      setUpdating(false);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <section id="app-updates" className="scroll-mt-24">
+      <Card
+        title="App Updates"
+        meta={`Installed version v${installedVer.versionName} (build ${installedVer.versionCode})`}
+        badge={
+          <IconBadge tone="accent">
+            <BsPhone size={14} />
+          </IconBadge>
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <BsCheckCircleFill
+              size={15}
+              className={`mt-0.5 shrink-0 ${
+                hasUpdate ? "text-[var(--accent)]" : "text-[var(--success)]"
+              }`}
+              aria-hidden="true"
+            />
+            <div>
+              <p className="text-[13.5px] font-semibold text-[var(--ink)]">
+                {hasUpdate
+                  ? `Zenkai v${release.versionName} is ready`
+                  : checked
+                    ? `You're up to date · v${installedVer.versionName}`
+                    : `Zenkai Android · v${installedVer.versionName}`}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-faint)]">
+                {hasUpdate
+                  ? "Install the latest build directly inside Zenkai."
+                  : "Zenkai automatically notifies you when a newer version is available."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {hasUpdate && (
+              <button
+                type="button"
+                onClick={() => void installUpdate()}
+                disabled={updating}
+                className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-2 text-[12px] font-semibold text-[#0a0b0e] transition hover:brightness-95 disabled:opacity-60"
+              >
+                <BsCloudArrowDown size={13} />
+                {updating ? `Updating ${progress?.progress ?? 0}%` : `Update to v${release.versionName}`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void checkUpdates()}
+              disabled={checking || updating}
+              className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] px-4 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/15 disabled:opacity-60"
+            >
+              <BsArrowRepeat size={13} className={checking ? "animate-spin" : undefined} />
+              {checking ? "Checking…" : "Check for updates"}
+            </button>
+          </div>
+        </div>
+
+        {progress && updating && (
+          <div className="mt-3 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[var(--ink-soft)]">
+              <span>
+                {progress.phase === "installing"
+                  ? "Opening Android installer…"
+                  : "Downloading update…"}
+              </span>
+              <span className="tnum font-semibold text-[var(--ink)]">{progress.progress}%</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+                style={{ width: `${Math.max(4, progress.progress)}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </Card>
+    </section>
   );
 }
 

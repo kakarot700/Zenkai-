@@ -24,6 +24,21 @@ test("computeConcurrencyPlan scales aggressively on desktop Turbo and protects l
   assert.equal(mobileTurbo.max, 30);
   assert.equal(mobileTurbo.hedge, true);
 
+  const androidTurbo = computeConcurrencyPlan("turbo", FAST_NET, {
+    ...MOBILE_MID,
+    isNativeAndroid: true,
+  });
+  assert.equal(androidTurbo.start, 24);
+  assert.equal(androidTurbo.max, 40);
+  assert.equal(androidTurbo.hedge, true);
+
+  const androidBalanced = computeConcurrencyPlan("balanced", FAST_NET, {
+    ...MOBILE_MID,
+    isNativeAndroid: true,
+  });
+  assert.equal(androidBalanced.start, 16);
+  assert.equal(androidBalanced.max, 26);
+
   const lowRamTurbo = computeConcurrencyPlan("turbo", FAST_NET, PHONE_LOW_RAM);
   assert.equal(lowRamTurbo.start, 12);
   assert.equal(lowRamTurbo.max, 18);

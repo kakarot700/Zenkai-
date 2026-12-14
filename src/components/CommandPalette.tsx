@@ -202,11 +202,14 @@ const CommandPalette: React.FC = () => {
           />
           {voiceSupported && (
             <button
+              type="button"
+              data-testid="palette-voice-button"
               onClick={toggleVoice}
-              aria-label="Voice search"
+              aria-label={listening ? "Stop voice search" : "Voice search"}
+              aria-pressed={listening}
               className={`press flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${
                 listening
-                  ? "animate-pulse bg-[var(--accent)]/25 text-white"
+                  ? "animate-pulse bg-[var(--accent)]/30 text-white ring-2 ring-[var(--accent)]/60"
                   : "bg-white/[0.06] text-[var(--ink-soft)] hover:bg-white/10 hover:text-[var(--ink)]"
               }`}
             >

@@ -87,9 +87,16 @@ export function edgeTargetUrl(raw: unknown): URL | null {
   return url;
 }
 
+export const EDGE_CAPACITOR_ORIGINS = new Set([
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+]);
+
 export function edgeCorsFor(request: Request, env?: EdgeEnv): string {
   const origin = (request.headers.get("origin") ?? "").replace(/\/$/, "");
   if (!origin) return "*";
+  if (EDGE_CAPACITOR_ORIGINS.has(origin)) return origin;
   const allowlist = (env?.ALLOWED_RELAY_ORIGINS ?? "")
     .split(",")
     .map((o) => o.trim().replace(/\/$/, ""))
@@ -108,10 +115,23 @@ export function edgeBaseHeaders(request: Request, env?: EdgeEnv): Headers {
   const cors = edgeCorsFor(request, env);
   const headers = new Headers({
     "access-control-allow-origin": cors,
+    "access-control-expose-headers": "Content-Length, Content-Range, Content-Disposition, Content-Type",
     "x-content-type-options": "nosniff",
   });
   if (cors !== "*") headers.set("vary", "origin");
   return headers;
+}
+
+export function edgePreflight(
+  request: Request,
+  env?: EdgeEnv,
+  methods = "GET, HEAD, OPTIONS"
+): Response {
+  const headers = edgeBaseHeaders(request, env);
+  headers.set("access-control-allow-methods", methods);
+  headers.set("access-control-allow-headers", "Range, Accept, Content-Type");
+  headers.set("access-control-max-age", "86400");
+  return new Response(null, { status: 204, headers });
 }
 
 export function edgeRefererFor(target: URL): string {

@@ -25,6 +25,7 @@ import {
   type SkipSpan,
 } from "@/lib/nativeSource";
 import { getServer, type StreamLang } from "@/server/stream";
+import { apiUrl } from "./apiOrigin.js";
 
 export interface DirectCandidate {
   id: string;
@@ -360,7 +361,7 @@ async function tryServerRace(
   if (rankedOrder.length) params.set("order", rankedOrder.join(","));
 
   try {
-    const res = await fetch(`/api/source?${params.toString()}`, { signal });
+    const res = await fetch(apiUrl(`/api/source?${params.toString()}`), { signal });
     if (!res.ok) return null;
     const body = (await res.json()) as {
       ok?: boolean;

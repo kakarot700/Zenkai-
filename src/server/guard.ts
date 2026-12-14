@@ -17,7 +17,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import { lookup } from "node:dns/promises";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 
 /** Paths the app itself calls; they are always same-origin in practice. */
@@ -25,6 +25,13 @@ export const RELAY_ORIGINS = (process.env.ALLOWED_RELAY_ORIGINS ?? "")
   .split(",")
   .map((origin) => origin.trim().replace(/\/$/, ""))
   .filter(Boolean);
+
+/** Built-in Capacitor WebView origins used by the installed Zenkai mobile app. */
+export const CAPACITOR_ORIGINS = new Set([
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+]);
 
 /** The origin to send back in `Access-Control-Allow-Origin`. */
 const headerOf = (req: IncomingMessage, name: string): string => {
@@ -38,6 +45,7 @@ export function corsFor(req: IncomingMessage): string {
   // No `Origin` header: a same-origin navigation, a <video>, or a test client.
   // Nothing cross-origin is reading the body, so the permissive value is safe.
   if (!origin) return "*";
+  if (CAPACITOR_ORIGINS.has(origin)) return origin;
   if (RELAY_ORIGINS.includes(origin)) return origin;
   // A browser always sends `Origin` cross-origin. Echoing the request's own
   // host keeps the app's own pages working behind any preview/proxy domain
@@ -52,6 +60,33 @@ export function corsFor(req: IncomingMessage): string {
     }
   }
   return "null";
+}
+
+export function applyCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+  exposeHeaders = "Content-Length, Content-Range, Content-Disposition, Content-Type"
+): string {
+  const cors = corsFor(req);
+  res.setHeader("access-control-allow-origin", cors);
+  res.setHeader("access-control-expose-headers", exposeHeaders);
+  if (cors !== "*") res.setHeader("vary", "origin");
+  return cors;
+}
+
+export function handleCorsPreflight(
+  req: IncomingMessage,
+  res: ServerResponse,
+  methods = "GET, HEAD, OPTIONS"
+): boolean {
+  if (req.method !== "OPTIONS") return false;
+  applyCorsHeaders(req, res);
+  res.setHeader("access-control-allow-methods", methods);
+  res.setHeader("access-control-allow-headers", "Range, Accept, Content-Type");
+  res.setHeader("access-control-max-age", "86400");
+  res.statusCode = 204;
+  res.end();
+  return true;
 }
 
 export function isOriginAllowed(req: IncomingMessage): boolean {

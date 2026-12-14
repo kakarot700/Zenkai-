@@ -2,7 +2,7 @@
 //  Cloudflare Pages Function: Full-Length Official Anime Theme Songs (/api/themes)
 // ─────────────────────────────────────────────────────────────
 
-import { EDGE_UA, edgeJson, type EdgeContext } from "./_shared";
+import { EDGE_UA, edgeJson, edgePreflight, type EdgeContext } from "./_shared";
 import {
   classifyThemeKind,
   dedupeAndRankThemes,
@@ -60,8 +60,11 @@ async function searchYoutube(query: string, signal?: AbortSignal): Promise<Youtu
 
 export async function onRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context;
+  if (request.method === "OPTIONS") {
+    return edgePreflight(request, env, "GET, OPTIONS");
+  }
   if (request.method !== "GET") {
-    return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, OPTIONS" } });
   }
 
   const url = new URL(request.url);

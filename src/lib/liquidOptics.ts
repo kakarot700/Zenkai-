@@ -5,7 +5,12 @@
 
 const NS = "http://www.w3.org/2000/svg";
 const SELECTOR = ".glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel";
-const MAX_FILTERS = 64;
+const PRIORITY_SELECTOR =
+  ".liquid-brand, .liquid-toolbar, .liquid-mobile-dock, .liquid-popover, .liquid-sheet, .liquid-composer, .liquid-watch-nav";
+const MAX_FILTERS_DESKTOP = 28;
+const MAX_FILTERS_TOUCH = 12;
+const MAX_PAINTS_PER_FRAME = 3;
+const SCROLL_SETTLE_MS = 120;
 
 interface LensMap {
   url: string;
@@ -26,18 +31,22 @@ export function supportsBackdropRefraction(): boolean {
 }
 
 function makeLensMap(width: number, height: number, radius: number): LensMap | null {
-  const w = Math.max(1, Math.round(width));
-  const h = Math.max(1, Math.round(height));
-  const r = Math.min(radius, w / 2, h / 2);
-  const key = `${w}:${h}:${Math.round(r)}`;
+  // Bucket dimensions to 8px increments so similarly sized cards share one
+  // cached displacement texture instead of recomputing per card.
+  const w = Math.max(8, Math.round(width / 8) * 8);
+  const h = Math.max(8, Math.round(height / 8) * 8);
+  const r = Math.min(Math.round(radius / 2) * 2, w / 2, h / 2);
+  const key = `${w}:${h}:${r}`;
   const hit = mapCache.get(key);
   if (hit) return hit;
 
   // Geometry is only rasterised on size changes, never on pointer movement.
-  // Bound map work for wide bars; SVG scales the texture back to CSS pixels.
-  const ratio = Math.min(1, 1000 / w, 650 / h);
-  const cw = Math.max(1, Math.round(w * ratio));
-  const ch = Math.max(1, Math.round(h * ratio));
+  // SVG feImage scales the displacement texture smoothly on the GPU, so a
+  // compact 192x128 cap preserves the exact squircle bezel optics while
+  // cutting CPU rasterisation work by >20x during scrolling.
+  const ratio = Math.min(1, 192 / w, 128 / h);
+  const cw = Math.max(2, Math.round(w * ratio));
+  const ch = Math.max(2, Math.round(h * ratio));
   const canvas = document.createElement("canvas");
   canvas.width = cw;
   canvas.height = ch;
@@ -91,7 +100,7 @@ function makeLensMap(width: number, height: number, radius: number): LensMap | n
   }
   ctx.putImageData(image, 0, 0);
   const result = { url: canvas.toDataURL(), width: w, height: h, scale: magnitude * 2 };
-  if (mapCache.size >= 100) mapCache.delete(mapCache.keys().next().value!);
+  if (mapCache.size >= 120) mapCache.delete(mapCache.keys().next().value!);
   mapCache.set(key, result);
   return result;
 }
@@ -110,12 +119,18 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
   document.documentElement.dataset.glassEngine = refractive ? "refractive" : "layered";
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const reducedTransparency = window.matchMedia("(prefers-reduced-transparency: reduce)");
+  const coarsePointer = window.matchMedia("(pointer: coarse)");
+  const maxFilters = () => (coarsePointer.matches ? MAX_FILTERS_TOUCH : MAX_FILTERS_DESKTOP);
+
   const elements = new Map<HTMLElement, { filter: SVGElement | null; size: string }>();
   const visible = new Set<HTMLElement>();
   let nextId = 0;
   const pendingLayouts = new Set<HTMLElement>();
   let layoutFrame = 0;
+  let syncFrame = 0;
   let pointerFrame = 0;
+  let scrollTimer = 0;
+  let scrolling = false;
   let pointerX = 0;
   let pointerY = 0;
   let active: HTMLElement | null = null;
@@ -124,7 +139,9 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
   const paintLens = (element: HTMLElement) => {
     const entry = elements.get(element);
     if (!entry || !visible.has(element) || !refractive || reducedTransparency.matches) return;
-    if (!entry.filter && defs.childElementCount >= MAX_FILTERS) return;
+    if (document.documentElement.dataset.glassOptics === "off") return;
+    const isPriority = element.matches(PRIORITY_SELECTOR);
+    if (!entry.filter && defs.childElementCount >= maxFilters() && !isPriority) return;
     // Filters are in local CSS coordinates. A materializing/pressed element
     // has a transformed client rect; using that rect would permanently crop
     // its filter when the animation finishes without a layout resize.
@@ -137,19 +154,19 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     const radius = radiusText.includes("%")
       ? Math.min(width, height) * parseFloat(radiusText) / 100
       : parseFloat(radiusText) || 24;
-    const size = `${width}:${height}:${Math.round(radius)}`;
+    const size = `${Math.round(width / 8) * 8}:${Math.round(height / 8) * 8}:${Math.round(radius / 2) * 2}`;
     if (entry.size === size && entry.filter) return;
     const map = makeLensMap(width, height, radius);
     if (!map) return;
     const id = entry.filter?.id ?? `otaku-liquid-lens-${++nextId}`;
     const filter = svgElement("filter", {
-      id, x: 0, y: 0, width: map.width, height: map.height,
+      id, x: 0, y: 0, width, height,
       filterUnits: "userSpaceOnUse", primitiveUnits: "userSpaceOnUse",
       "color-interpolation-filters": "sRGB",
     });
     filter.append(
       svgElement("feImage", {
-        href: map.url, x: 0, y: 0, width: map.width, height: map.height,
+        href: map.url, x: 0, y: 0, width, height,
         preserveAspectRatio: "none", result: "lens-map",
       }),
       svgElement("feDisplacementMap", {
@@ -169,17 +186,36 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     element.dataset.liquidLens = "ready";
   };
 
-  const resizeObserver = new ResizeObserver((entries) => {
-    // Accumulate batches: cancelling a frame must not drop another element's
-    // pending geometry when multiple observers report during the same layout.
-    entries.forEach((entry) => pendingLayouts.add(entry.target as HTMLElement));
-    if (layoutFrame) return;
+  const schedulePaintFlush = () => {
+    if (layoutFrame || scrolling) return;
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = 0;
-      const changed = [...pendingLayouts];
-      pendingLayouts.clear();
-      changed.forEach(paintLens);
+      if (scrolling || pendingLayouts.size === 0) return;
+      // Prioritize floating navigation/composer/popovers first, then budget
+      // remaining card lenses across frames so scrolling never stutters.
+      const queued = [...pendingLayouts];
+      queued.sort((a, b) => Number(b.matches(PRIORITY_SELECTOR)) - Number(a.matches(PRIORITY_SELECTOR)));
+      let budget = MAX_PAINTS_PER_FRAME;
+      for (const el of queued) {
+        pendingLayouts.delete(el);
+        paintLens(el);
+        budget -= 1;
+        if (budget <= 0) break;
+      }
+      if (pendingLayouts.size > 0) {
+        schedulePaintFlush();
+      }
     });
+  };
+
+  const enqueuePaint = (element: HTMLElement) => {
+    pendingLayouts.add(element);
+    schedulePaintFlush();
+  };
+
+  const resizeObserver = new ResizeObserver((entries) => {
+    entries.forEach((entry) => pendingLayouts.add(entry.target as HTMLElement));
+    schedulePaintFlush();
   });
 
   const intersectionObserver = new IntersectionObserver((entries) => {
@@ -187,9 +223,10 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
       const element = entry.target as HTMLElement;
       if (entry.isIntersecting) {
         visible.add(element);
-        paintLens(element);
+        enqueuePaint(element);
       } else {
         visible.delete(element);
+        pendingLayouts.delete(element);
         const item = elements.get(element);
         // Reclaim the GPU budget rather than retaining off-screen SVG filters.
         item?.filter?.remove();
@@ -198,17 +235,19 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
         delete element.dataset.liquidLens;
       }
     }
-  }, { rootMargin: "80px" });
+  }, { rootMargin: "60px" });
 
   const hasOwnMaterial = (element: HTMLElement) =>
     !element.parentElement?.closest(SELECTOR) || element.classList.contains("liquid-popover");
 
-  const sync = () => {
+  const runSync = () => {
+    syncFrame = 0;
     for (const [element, entry] of elements) {
       if (!element.isConnected || !element.matches(SELECTOR) || !hasOwnMaterial(element)) {
         resizeObserver.unobserve(element);
         intersectionObserver.unobserve(element);
         visible.delete(element);
+        pendingLayouts.delete(element);
         entry.filter?.remove();
         element.style.removeProperty("--liquid-filter");
         delete element.dataset.liquidLens;
@@ -224,11 +263,42 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
       intersectionObserver.observe(element);
     });
   };
-  const mutationObserver = new MutationObserver(sync);
+
+  const scheduleSync = () => {
+    if (syncFrame) return;
+    syncFrame = requestAnimationFrame(runSync);
+  };
+
+  const mutationObserver = new MutationObserver((records) => {
+    // Only rescan when nodes are added/removed or a class change touches a
+    // glass surface — ignore unrelated attribute churn during scroll/playback.
+    for (const record of records) {
+      if (record.type === "childList") {
+        scheduleSync();
+        return;
+      }
+      if (record.type === "attributes" && record.target instanceof HTMLElement) {
+        if (elements.has(record.target) || record.target.matches(SELECTOR)) {
+          scheduleSync();
+          return;
+        }
+      }
+    }
+  });
   mutationObserver.observe(document.getElementById("root") ?? document.body, {
     subtree: true, childList: true, attributes: true, attributeFilter: ["class"],
   });
-  sync();
+  runSync();
+
+  const onScroll = () => {
+    scrolling = true;
+    if (scrollTimer) window.clearTimeout(scrollTimer);
+    scrollTimer = window.setTimeout(() => {
+      scrollTimer = 0;
+      scrolling = false;
+      if (pendingLayouts.size > 0) schedulePaintFlush();
+    }, SCROLL_SETTLE_MS);
+  };
 
   const clearActive = () => {
     active?.style.removeProperty("--glass-pointer-x");
@@ -237,7 +307,7 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     active = null;
   };
   const onPointerMove = (event: PointerEvent) => {
-    if (event.pointerType === "touch" || reducedMotion.matches) return;
+    if (event.pointerType === "touch" || reducedMotion.matches || scrolling) return;
     const element = (event.target as Element).closest<HTMLElement>(SELECTOR);
     if (element !== active) { clearActive(); active = element; }
     if (!active) return;
@@ -266,7 +336,8 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     pressed?.removeAttribute("data-glass-pressed");
     pressed = null;
   };
-  const onPreferencesChange = () => visible.forEach(paintLens);
+  const onPreferencesChange = () => visible.forEach(enqueuePaint);
+  window.addEventListener("scroll", onScroll, { passive: true });
   document.addEventListener("pointermove", onPointerMove, { passive: true });
   document.addEventListener("pointerdown", onPointerDown, { passive: true });
   document.addEventListener("pointerup", onPointerUp, { passive: true });
@@ -279,7 +350,10 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     resizeObserver.disconnect();
     intersectionObserver.disconnect();
     cancelAnimationFrame(layoutFrame);
+    cancelAnimationFrame(syncFrame);
     cancelAnimationFrame(pointerFrame);
+    if (scrollTimer) window.clearTimeout(scrollTimer);
+    window.removeEventListener("scroll", onScroll);
     document.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("pointerdown", onPointerDown);
     document.removeEventListener("pointerup", onPointerUp);

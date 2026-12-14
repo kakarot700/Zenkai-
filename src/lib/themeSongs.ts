@@ -5,6 +5,8 @@
 //  client cache helpers for Otaku's complete-song soundtrack player.
 // ─────────────────────────────────────────────────────────────
 
+import { apiUrl } from "./apiOrigin.js";
+
 export interface CatalogThemeInput {
   type: string;
   title: string;
@@ -525,7 +527,7 @@ export async function fetchPlayableThemes(
   }
 
   try {
-    const res = await fetch(`/api/themes?${params.toString()}`, { signal });
+    const res = await fetch(apiUrl(`/api/themes?${params.toString()}`), { signal });
     if (!res.ok) {
       return dedupeAndRankThemes(catalogPlayable, primary);
     }

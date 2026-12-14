@@ -9,9 +9,12 @@ import {
   hostLabel,
   canSaveDirectly,
   objectUrl,
+  saveBlobAsync,
   saveUrl,
   saveWithGesture,
 } from "@/lib/download";
+import { apiUrl, isCrossOriginApi } from "@/lib/apiOrigin";
+import { downloadUrlNative, isNativeDownloaderAvailable } from "@/lib/androidDownloader";
 import {
   canSaveEpisode,
   probeMedia,
@@ -131,9 +134,12 @@ export default function DownloadSheet({
   const [native, setNative] = useState<boolean | null>(null);
   const [quality, setQuality] = useState<number | null>(null);
   const [hint, setHint] = useState<NetworkHint>({});
+  const [savingFile, setSavingFile] = useState<string | null>(null);
+  const [savingPercent, setSavingPercent] = useState<number | null>(null);
   const pickedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const lastSaveRef = useRef(0);
+  const lastProgressPaintRef = useRef(0);
 
   const clearReady = useCallback(() => {
     setReady((current) => {
@@ -335,7 +341,10 @@ export default function DownloadSheet({
     if (!open) return;
     let alive = true;
     const controller = new AbortController();
-    fetch("/api/episode?probe=1", { signal: controller.signal, credentials: "same-origin" })
+    fetch(apiUrl("/api/episode?probe=1"), {
+      signal: controller.signal,
+      credentials: isCrossOriginApi() ? "omit" : "same-origin",
+    })
       .then(async (response) => {
         const type = response.headers.get("content-type") ?? "";
         if (!alive) return;
@@ -380,7 +389,7 @@ export default function DownloadSheet({
       params.set("to", String(range.end));
     }
     if (subtitleUrl !== "none") params.set("sub", subtitleUrl);
-    return `/api/episode?${params.toString()}`;
+    return apiUrl(`/api/episode?${params.toString()}`);
   }, [mediaUrl, title, ep, audio, range, subtitleUrl]);
 
   const nativeSubtitleHref = useMemo(() => {
@@ -453,10 +462,20 @@ export default function DownloadSheet({
           range,
           subtitleUrl: subtitleUrl === "none" ? null : subtitleUrl,
           onProgress: (percent, stage, info) => {
+            const now = Date.now();
+            // Throttle UI state updates during high-speed segment bursts so
+            // Android WebView spends CPU on fetching & remuxing, not re-rendering.
+            if (
+              stage === "downloading" &&
+              percent !== 100 &&
+              now - lastProgressPaintRef.current < 150
+            ) {
+              return;
+            }
+            lastProgressPaintRef.current = now;
             let speed: number | null = null;
             let eta: number | null = null;
             if (stage === "downloading" && info) {
-              const now = Date.now();
               if (!clock.at) clock.at = now;
               const elapsed = (now - clock.at) / 1000;
               speed = rate(info.bytes, elapsed);
@@ -523,27 +542,50 @@ export default function DownloadSheet({
         height: result.height,
       });
 
-      // Trigger automatic browser save of the primary MP4 file. Do NOT set
-      // lastSaveRef here so users can immediately tap "Save MP4 to Device" if
-      // mobile Chrome or an iframe ignores the async click.
-      try {
-        const primary = builtFiles[0];
-        if (primary && typeof document !== "undefined") {
-          const anchor = document.createElement("a");
-          anchor.href = primary.url;
-          anchor.download = primary.name;
-          anchor.style.display = "none";
-          document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
+      if (isNativeDownloaderAvailable()) {
+        // Inside the Capacitor Android APK, `<a href="blob:...">` is silently
+        // ignored by WebView. Stream each assembled file directly to Android's
+        // public Downloads folder via our native ZenkaiDownloader plugin.
+        try {
+          for (const file of builtFiles) {
+            setSavingFile(file.name);
+            setSavingPercent(0);
+            await saveBlobAsync(file.blob, file.name, (pct) => setSavingPercent(pct));
+          }
+          push("Saved to Downloads", "success", {
+            detail: `${formatBytes(result.bytes)} · MP4${result.height ? ` · ${result.height}p` : ""}`,
+          });
+        } catch (saveErr) {
+          push("MP4 ready — tap Save MP4 below", "info", {
+            detail: saveErr instanceof Error ? saveErr.message : "Tap Save MP4 to store in Downloads.",
+          });
+        } finally {
+          setSavingFile(null);
+          setSavingPercent(null);
         }
-      } catch {
-        /* user can tap Save MP4 button below */
-      }
+      } else {
+        // Trigger automatic browser save of the primary MP4 file. Do NOT set
+        // lastSaveRef here so users can immediately tap "Save MP4 to Device" if
+        // mobile Chrome or an iframe ignores the async click.
+        try {
+          const primary = builtFiles[0];
+          if (primary && typeof document !== "undefined") {
+            const anchor = document.createElement("a");
+            anchor.href = primary.url;
+            anchor.download = primary.name;
+            anchor.style.display = "none";
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+          }
+        } catch {
+          /* user can tap Save MP4 button below */
+        }
 
-      push("MP4 ready", "success", {
-        detail: `${formatBytes(result.bytes)} · MP4${result.height ? ` · ${result.height}p` : ""}`,
-      });
+        push("MP4 ready", "success", {
+          detail: `${formatBytes(result.bytes)} · MP4${result.height ? ` · ${result.height}p` : ""}`,
+        });
+      }
     } catch (problem) {
       if (controller.signal.aborted) return;
       setError(
@@ -676,6 +718,26 @@ export default function DownloadSheet({
                       href={file.url}
                       download={file.name}
                       onClick={(event) => {
+                        if (isNativeDownloaderAvailable()) {
+                          event.preventDefault();
+                          if (savingFile) return;
+                          setSavingFile(file.name);
+                          setSavingPercent(0);
+                          void saveBlobAsync(file.blob, file.name, (pct) => setSavingPercent(pct))
+                            .then(() =>
+                              push("Saved to Downloads", "success", { detail: file.name })
+                            )
+                            .catch((err) =>
+                              push("Couldn't save file", "error", {
+                                detail: err instanceof Error ? err.message : undefined,
+                              })
+                            )
+                            .finally(() => {
+                              setSavingFile(null);
+                              setSavingPercent(null);
+                            });
+                          return;
+                        }
                         const now = Date.now();
                         if (now - lastSaveRef.current < 1000) {
                           event.preventDefault();
@@ -692,7 +754,13 @@ export default function DownloadSheet({
                     >
                       <BsDownload size={13} />
                       <span className="truncate">
-                        {file.primary ? `Save MP4 · ${file.name}` : file.name}
+                        {savingFile === file.name
+                          ? savingPercent !== null
+                            ? `Saving to Downloads (${savingPercent}%)…`
+                            : "Saving to Downloads…"
+                          : file.primary
+                            ? `Save MP4 · ${file.name}`
+                            : file.name}
                       </span>
                     </a>
                     <button
@@ -903,7 +971,26 @@ export default function DownloadSheet({
               <a
                 href={nativeHref}
                 rel="noreferrer"
-                onClick={() => {
+                onClick={(event) => {
+                  if (isNativeDownloaderAvailable()) {
+                    event.preventDefault();
+                    const mp4Name = `${fileStem(title, { ep, lang: audio })}${range ? " - clip" : ""}.mp4`;
+                    void downloadUrlNative(nativeHref, {
+                      filename: mp4Name,
+                      mimeType: "video/mp4",
+                    })
+                      .then(() =>
+                        push("Background download started", "success", {
+                          detail: "Android Download Manager will notify you when the MP4 finishes.",
+                        })
+                      )
+                      .catch((err) =>
+                        push("Couldn't start background download", "error", {
+                          detail: err instanceof Error ? err.message : undefined,
+                        })
+                      );
+                    return;
+                  }
                   push("Background download started", "info", {
                     detail: "Your browser manager will notify you when the MP4 finishes.",
                   });
@@ -916,6 +1003,24 @@ export default function DownloadSheet({
               {nativeSubtitleHref && (
                 <a
                   href={nativeSubtitleHref}
+                  onClick={(event) => {
+                    if (isNativeDownloaderAvailable()) {
+                      event.preventDefault();
+                      const vttName = `${fileStem(title, { ep, lang: audio })}${range ? " - clip" : ""}.vtt`;
+                      void downloadUrlNative(nativeSubtitleHref, {
+                        filename: vttName,
+                        mimeType: "text/vtt",
+                      })
+                        .then(() =>
+                          push("Downloading subtitles", "success", { detail: vttName })
+                        )
+                        .catch((err) =>
+                          push("Couldn't download subtitles", "error", {
+                            detail: err instanceof Error ? err.message : undefined,
+                          })
+                        );
+                    }
+                  }}
                   className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.07] px-3 py-1.5 text-[11px] font-semibold text-[var(--ink-soft)] transition hover:bg-white/14 hover:text-white"
                 >
                   <BsDownload size={10} />

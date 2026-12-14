@@ -10,7 +10,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { corsFor, isPublicHost, rateLimit } from "../src/server/guard.js";
+import { applyCorsHeaders, handleCorsPreflight, isPublicHost, rateLimit } from "../src/server/guard.js";
 import {
   classifyThemeKind,
   dedupeAndRankThemes,
@@ -183,13 +183,12 @@ async function resolveDirectYoutubeThemes(
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
-  const cors = corsFor(req);
-  res.setHeader("access-control-allow-origin", cors);
-  if (cors !== "*") res.setHeader("vary", "origin");
+  if (handleCorsPreflight(req, res, "GET, OPTIONS")) return;
+  applyCorsHeaders(req, res);
 
   if (req.method !== "GET") {
     res.statusCode = 405;
-    res.setHeader("allow", "GET");
+    res.setHeader("allow", "GET, OPTIONS");
     res.end("Method not allowed");
     return;
   }

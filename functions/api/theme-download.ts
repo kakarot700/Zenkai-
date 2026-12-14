@@ -2,15 +2,18 @@
 //  Cloudflare Pages Function: Full-Length OP/ED Song Downloader (/api/theme-download)
 // ─────────────────────────────────────────────────────────────
 
-import { edgeBaseHeaders, type EdgeContext } from "./_shared";
+import { edgeBaseHeaders, edgePreflight, type EdgeContext } from "./_shared";
 import { audioContentDisposition, buildThemeAudio } from "../../src/lib/themeAudio";
 
 export async function onRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context;
+  if (request.method === "OPTIONS") {
+    return edgePreflight(request, env, "GET, OPTIONS");
+  }
   const headers = edgeBaseHeaders(request, env);
 
   if (request.method !== "GET") {
-    headers.set("allow", "GET");
+    headers.set("allow", "GET, OPTIONS");
     return new Response("Method not allowed", { status: 405, headers });
   }
 

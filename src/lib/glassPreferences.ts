@@ -73,9 +73,17 @@ interface GlassPreferences {
   tint: number;
   optics: boolean;
   wallpaper: GlassWallpaper;
+  /** Whether a user-uploaded custom photo is active as the main wallpaper. */
+  customWallpaperActive: boolean;
+  /** Friendly name of the uploaded photo. */
+  customWallpaperName: string | null;
+  /** Dark scrim opacity (0..75%) over custom photo so Liquid Glass text stays crisp. */
+  customWallpaperDim: number;
   setTint: (tint: number) => void;
   setOptics: (optics: boolean) => void;
   setWallpaper: (wallpaper: GlassWallpaper) => void;
+  setCustomWallpaperActive: (active: boolean, name?: string | null) => void;
+  setCustomWallpaperDim: (dim: number) => void;
   reset: () => void;
 }
 
@@ -83,6 +91,9 @@ export const GLASS_DEFAULTS = {
   tint: 35,
   optics: true,
   wallpaper: "tide" as GlassWallpaper,
+  customWallpaperActive: false,
+  customWallpaperName: null as string | null,
+  customWallpaperDim: 28,
 };
 
 const useGlassPreferences = create<GlassPreferences>()(
@@ -93,13 +104,23 @@ const useGlassPreferences = create<GlassPreferences>()(
         set({ tint: Math.min(100, Math.max(0, Math.round(tint))) }),
       setOptics: (optics) => set({ optics }),
       setWallpaper: (wallpaper) =>
-        set({ wallpaper: isGlassWallpaper(wallpaper) ? wallpaper : GLASS_DEFAULTS.wallpaper }),
+        set({
+          wallpaper: isGlassWallpaper(wallpaper) ? wallpaper : GLASS_DEFAULTS.wallpaper,
+          customWallpaperActive: false,
+        }),
+      setCustomWallpaperActive: (active, name) =>
+        set((state) => ({
+          customWallpaperActive: active,
+          customWallpaperName: name !== undefined ? name : state.customWallpaperName,
+        })),
+      setCustomWallpaperDim: (dim) =>
+        set({ customWallpaperDim: Math.min(75, Math.max(0, Math.round(dim))) }),
       reset: () => set(GLASS_DEFAULTS),
     }),
     {
       storage: deviceJSONStorage(),
       name: "otaku-liquid-glass",
-      version: 2,
+      version: 3,
       // Treat browser storage as untrusted, including data from older experiments.
       merge: (saved, current) => {
         const value = (saved ?? {}) as Partial<GlassPreferences>;
@@ -116,6 +137,18 @@ const useGlassPreferences = create<GlassPreferences>()(
           wallpaper: isGlassWallpaper(value.wallpaper)
             ? value.wallpaper
             : GLASS_DEFAULTS.wallpaper,
+          customWallpaperActive:
+            typeof value.customWallpaperActive === "boolean"
+              ? value.customWallpaperActive
+              : GLASS_DEFAULTS.customWallpaperActive,
+          customWallpaperName:
+            typeof value.customWallpaperName === "string" && value.customWallpaperName.trim()
+              ? value.customWallpaperName.slice(0, 60)
+              : GLASS_DEFAULTS.customWallpaperName,
+          customWallpaperDim:
+            typeof value.customWallpaperDim === "number" && Number.isFinite(value.customWallpaperDim)
+              ? Math.min(75, Math.max(0, Math.round(value.customWallpaperDim)))
+              : GLASS_DEFAULTS.customWallpaperDim,
         };
       },
     }

@@ -39,6 +39,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(ZenkaiUpdaterPlugin.class);
+        registerPlugin(ZenkaiDownloaderPlugin.class);
+        registerPlugin(ZenkaiNotificationsPlugin.class);
+        registerPlugin(ZenkaiSpeechPlugin.class);
         super.onCreate(savedInstanceState);
         hardenWebView();
     }

@@ -38,7 +38,9 @@ import {
   BsVolumeMuteFill,
   BsVolumeUpFill,
 } from "react-icons/bs";
+import { apiUrl } from "@/lib/apiOrigin";
 import { hostNeedsRelay, markHostNeedsRelay } from "@/lib/directStream";
+import { saveBlob } from "@/lib/download";
 import { isProgressiveVideoUrl, type SkipSpan } from "@/lib/nativeSource";
 import {
   activeCueObjectsAt,
@@ -110,8 +112,8 @@ const TOUCH_IDLE_MS = 8_500;
 const LEAVE_HIDE_MS = 1_600;
 const MAX_LOCAL_SUB_BYTES = 2 * 1024 * 1024;
 
-const relayedPlaylist = (url: string): string => `/api/media?pl=1&u=${encodeURIComponent(url)}`;
-const relayedAsset = (url: string): string => `/api/media?u=${encodeURIComponent(url)}`;
+const relayedPlaylist = (url: string): string => apiUrl(`/api/media?pl=1&u=${encodeURIComponent(url)}`);
+const relayedAsset = (url: string): string => apiUrl(`/api/media?u=${encodeURIComponent(url)}`);
 const isSafeHttps = (url: string): boolean => /^https:\/\//i.test(url.trim());
 const isCoarsePointer = (): boolean =>
   typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
@@ -1231,14 +1233,15 @@ export default function NativePlayer({
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/png");
-      const a = document.createElement("a");
-      a.href = dataUrl;
-      a.download = `${title.replace(/[^\w\s-]+/g, "").trim() || "zenkai-frame"}_${Math.floor(video.currentTime)}s.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      flashBadge("Screenshot saved", "center");
+      const filename = `${title.replace(/[^\w\s-]+/g, "").trim() || "zenkai-frame"}_${Math.floor(video.currentTime)}s.png`;
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          flashBadge("Screenshot failed", "center");
+          return;
+        }
+        saveBlob(blob, filename);
+        flashBadge("Screenshot saved", "center");
+      }, "image/png");
     } catch {
       flashBadge("Screenshot blocked by CDN CORS", "center");
     }

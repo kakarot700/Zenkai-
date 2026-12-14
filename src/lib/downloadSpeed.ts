@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { NetworkHint } from "./network.js";
+import { isCapacitorAndroid, type RuntimeWindowLike } from "./pwa.js";
 
 export type DownloadSpeedMode = "turbo" | "balanced" | "saver";
 
@@ -18,6 +19,8 @@ export interface DeviceProfile {
   memoryGb: number;
   /** Touch/mobile viewport heuristic */
   isMobile: boolean;
+  /** Running inside the native Capacitor Android APK */
+  isNativeAndroid?: boolean;
 }
 
 export interface ConcurrencyPlan {
@@ -49,7 +52,10 @@ export function readDeviceProfile(): DeviceProfile {
   const isMobile =
     /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
     (typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth < 768);
-  return { cores, memoryGb, isMobile };
+  const isNativeAndroid =
+    typeof window !== "undefined" &&
+    isCapacitorAndroid(window as unknown as RuntimeWindowLike);
+  return { cores, memoryGb, isMobile, isNativeAndroid };
 }
 
 /**
@@ -83,6 +89,9 @@ export function computeConcurrencyPlan(
   }
 
   if (mode === "balanced") {
+    if (device.isNativeAndroid && !lowRam) {
+      return { start: 16, min: 8, max: 26, step: 4, hedge: true };
+    }
     if (device.isMobile || lowRam) {
       return { start: 12, min: 6, max: 20, step: 3, hedge: true };
     }
@@ -92,6 +101,9 @@ export function computeConcurrencyPlan(
   // Turbo mode — maximum wire speed tailored per device class
   if (lowRam) {
     return { start: 12, min: 6, max: 18, step: 2, hedge: true };
+  }
+  if (device.isNativeAndroid) {
+    return { start: 24, min: 10, max: 40, step: 4, hedge: true };
   }
   if (device.isMobile) {
     return { start: 18, min: 8, max: 30, step: 4, hedge: true };

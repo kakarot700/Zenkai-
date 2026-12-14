@@ -17,7 +17,8 @@ import {
   type PlayableThemeTrack,
   type ThemeKind,
 } from "@/lib/themeSongs";
-import { saveBlob } from "@/lib/download";
+import { apiUrl } from "@/lib/apiOrigin";
+import { saveBlobAsync } from "@/lib/download";
 import useToasts from "@/lib/toast";
 import type { ThemeSong } from "@/server/allanime";
 
@@ -143,7 +144,7 @@ function themeDownloadEndpoint(
     anime: animeTitle,
   });
   if (inline) qs.set("inline", "1");
-  return `/api/theme-download?${qs.toString()}`;
+  return apiUrl(`/api/theme-download?${qs.toString()}`);
 }
 
 function parseFilenameFromHeader(header: string | null, fallback: string): string {
@@ -625,7 +626,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
           if (audioRef.current !== audio) return;
           if (!triedRelay && track.audioUrl) {
             triedRelay = true;
-            audio.src = `/api/media?u=${encodeURIComponent(track.audioUrl)}`;
+            audio.src = apiUrl(`/api/media?u=${encodeURIComponent(track.audioUrl)}`);
             void audio.play().catch(() => undefined);
             return;
           }
@@ -688,7 +689,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
           res.headers.get("content-disposition"),
           fallbackSongFilename(song)
         );
-        saveBlob(blob, filename);
+        await saveBlobAsync(blob, filename);
         const mb = (blob.size / (1024 * 1024)).toFixed(1);
         useToasts.getState().push("Theme song saved", "success", {
           detail: `${filename} · ${mb} MB`,

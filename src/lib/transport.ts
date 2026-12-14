@@ -10,6 +10,8 @@
 //  playlist answered 403 through both paths" instead of a shrug.
 // ─────────────────────────────────────────────────────────────
 
+import { apiUrl, isCrossOriginApi } from "./apiOrigin.js";
+
 export type Via = "direct" | "proxy";
 
 export interface Attempt {
@@ -66,13 +68,14 @@ export function createTransport(options: TransportOptions = {}): Transport {
     signal: AbortSignal | undefined,
     log: Attempt[]
   ): Promise<Response | null> => {
-    const target = `${PROXY_PATH}?u=${encodeURIComponent(url)}`;
+    const proxyUrl = apiUrl(PROXY_PATH);
+    const target = `${proxyUrl}?u=${encodeURIComponent(url)}`;
+    const credentials: RequestCredentials = isCrossOriginApi() ? "omit" : "same-origin";
     let response: Response;
     try {
-      // Same-origin cookies travel with it: on a protected deployment the
-      // relay needs the session or it is redirected to a sign-in page, which
-      // the browser reports as a network failure rather than an HTTP status.
-      response = await inner(target, { signal, method: "GET", credentials: "same-origin" });
+      // Same-origin cookies travel with it on web deployments; cross-origin
+      // Capacitor Android requests omit cookies so CORS succeeds cleanly.
+      response = await inner(target, { signal, method: "GET", credentials });
     } catch (error) {
       log.push({
         url: shortUrl(url),
@@ -116,9 +119,10 @@ export function createTransport(options: TransportOptions = {}): Transport {
   /** Why a relay call never produced a response: sign-in redirect, missing, or down. */
   const diagnoseRelay = async (fetcher: typeof fetch): Promise<string> => {
     try {
-      const probe = await fetcher(`${PROXY_PATH}?probe=1`, {
+      const credentials: RequestCredentials = isCrossOriginApi() ? "omit" : "same-origin";
+      const probe = await fetcher(`${apiUrl(PROXY_PATH)}?probe=1`, {
         redirect: "manual",
-        credentials: "same-origin",
+        credentials,
       });
       if (probe.type === "opaqueredirect" || probe.status === 0) {
         return " · the relay redirected (sign-in protection?)";

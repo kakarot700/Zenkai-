@@ -22,6 +22,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { StreamLang } from "@/server/streamTypes.js";
+import { apiUrl } from "./apiOrigin.js";
 
 export interface NativeSpec {
   /** provider origin that serves the documented JSON route */
@@ -128,7 +129,7 @@ export function sourceRequest(
     lang,
   });
   if (options.fast) params.set("fast", "1");
-  return `/api/source?${params.toString()}`;
+  return apiUrl(`/api/source?${params.toString()}`);
 }
 
 /** The provider's own documented URL, used by the server route. */

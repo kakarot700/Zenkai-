@@ -13,6 +13,12 @@ import {
   formatBroadcastTime,
   type ScheduleItem,
 } from "@/server/schedule";
+import {
+  getNativeNotificationPermission,
+  isNativeNotificationsAvailable,
+  requestNativeNotificationPermission,
+  showNativeNotification,
+} from "./androidNotifications";
 
 export type NotificationKind = "aired" | "airing-soon" | "premiere";
 
@@ -123,7 +129,12 @@ export function findReminderEntry(
 
 export type BrowserPermissionState = "granted" | "denied" | "default" | "unsupported";
 
+let cachedNativePermission: BrowserPermissionState | null = null;
+
 export function getBrowserNotificationPermission(): BrowserPermissionState {
+  if (isNativeNotificationsAvailable()) {
+    return cachedNativePermission ?? "default";
+  }
   if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
   try {
     return Notification.permission;
@@ -132,7 +143,21 @@ export function getBrowserNotificationPermission(): BrowserPermissionState {
   }
 }
 
+export async function refreshNotificationPermission(): Promise<BrowserPermissionState> {
+  if (isNativeNotificationsAvailable()) {
+    const state = await getNativeNotificationPermission();
+    cachedNativePermission = state;
+    return state;
+  }
+  return getBrowserNotificationPermission();
+}
+
 export async function requestBrowserNotificationPermission(): Promise<BrowserPermissionState> {
+  if (isNativeNotificationsAvailable()) {
+    const state = await requestNativeNotificationPermission();
+    cachedNativePermission = state;
+    return state;
+  }
   if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
   try {
     const result = await Notification.requestPermission();
@@ -142,17 +167,51 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserPer
   }
 }
 
+async function dispatchServiceWorkerNotification(
+  title: string,
+  options: NotificationOptions
+): Promise<boolean> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return false;
+  try {
+    const reg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+    ]);
+    if (reg && typeof reg.showNotification === "function") {
+      await reg.showNotification(title, options);
+      return true;
+    }
+  } catch {
+    /* ignore SW failure */
+  }
+  return false;
+}
+
 export function dispatchBrowserNotification(
   item: NotificationItem,
   onActivate?: () => void
 ): void {
-  if (getBrowserNotificationPermission() !== "granted") return;
-  try {
-    const n = new Notification(item.title, {
-      body: `${item.headline} · ${item.meta}`,
-      icon: item.cover ?? undefined,
+  const body = `${item.headline} · ${item.meta}`;
+
+  if (isNativeNotificationsAvailable()) {
+    void showNativeNotification({
+      title: item.title,
+      body,
       tag: item.dedupKey,
     });
+    return;
+  }
+
+  if (getBrowserNotificationPermission() !== "granted") return;
+
+  const options: NotificationOptions = {
+    body,
+    icon: item.cover ?? "/icons/icon-192.png",
+    tag: item.dedupKey,
+  };
+
+  try {
+    const n = new Notification(item.title, options);
     if (onActivate) {
       n.onclick = () => {
         window.focus();
@@ -161,7 +220,71 @@ export function dispatchBrowserNotification(
       };
     }
   } catch {
-    /* Mobile browsers without SW Notification support fail silently */
+    // Android Chrome / installed PWAs require ServiceWorkerRegistration.showNotification
+    void dispatchServiceWorkerNotification(item.title, options);
+  }
+}
+
+export async function sendTestNotification(): Promise<{
+  ok: boolean;
+  via: "android" | "web" | "service-worker" | "none";
+  permission: BrowserPermissionState;
+  reason?: string;
+}> {
+  let permission = await refreshNotificationPermission();
+  if (permission === "default") {
+    permission = await requestBrowserNotificationPermission();
+  }
+  if (permission !== "granted") {
+    return {
+      ok: false,
+      via: "none",
+      permission,
+      reason:
+        permission === "denied"
+          ? "Notifications are blocked in your device or browser settings."
+          : "System notifications aren't supported on this device.",
+    };
+  }
+
+  const title = "Zenkai Episode Alerts";
+  const body = "Notifications are working — you'll be alerted when new episodes drop.";
+
+  if (isNativeNotificationsAvailable()) {
+    const ok = await showNativeNotification({
+      title,
+      body,
+      tag: "zenkai-test-alert",
+    });
+    return {
+      ok,
+      via: ok ? "android" : "none",
+      permission,
+      reason: ok ? undefined : "Android blocked the notification.",
+    };
+  }
+
+  const options: NotificationOptions = {
+    body,
+    icon: "/icons/icon-192.png",
+    tag: "zenkai-test-alert",
+  };
+
+  try {
+    const n = new Notification(title, options);
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+    return { ok: true, via: "web", permission };
+  } catch {
+    const swOk = await dispatchServiceWorkerNotification(title, options);
+    return {
+      ok: swOk,
+      via: swOk ? "service-worker" : "none",
+      permission,
+      reason: swOk ? undefined : "Could not trigger a browser notification on this platform.",
+    };
   }
 }
 

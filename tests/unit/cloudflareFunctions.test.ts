@@ -35,6 +35,29 @@ test("Cloudflare Edge CORS permits same-origin or allowlisted origins and reject
     edgeCorsFor(crossOrigin, { ALLOWED_RELAY_ORIGINS: "https://evil.example" }),
     "https://evil.example"
   );
+
+  const capacitorOrigin = new Request("https://otaku.pages.dev/api/media", {
+    headers: { origin: "https://localhost" },
+  });
+  assert.equal(edgeCorsFor(capacitorOrigin), "https://localhost");
+
+  const iosCapacitorOrigin = new Request("https://otaku.pages.dev/api/media", {
+    headers: { origin: "capacitor://localhost" },
+  });
+  assert.equal(edgeCorsFor(iosCapacitorOrigin), "capacitor://localhost");
+});
+
+test("Cloudflare Pages /functions/api/media responds 204 to Capacitor OPTIONS preflight", async () => {
+  const res = await mediaHandler({
+    request: new Request("https://otaku.pages.dev/api/media", {
+      method: "OPTIONS",
+      headers: { origin: "https://localhost" },
+    }),
+    env: {},
+  });
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get("access-control-allow-origin"), "https://localhost");
+  assert.match(res.headers.get("access-control-allow-headers") ?? "", /Range/i);
 });
 
 test("Cloudflare Pages /functions/api/health returns edge metadata JSON", async () => {

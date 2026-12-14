@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import useNotifications, {
   dispatchBrowserNotification,
+  refreshNotificationPermission,
   type FollowedShowRef,
   type NotificationItem,
 } from "@/lib/notifications";
@@ -19,7 +20,7 @@ const POLL_INTERVAL_MS = 3 * 60 * 1000;
  * Cross-matches the live 7-day broadcast timetable against explicit reminders,
  * My List (Watching / Plan to Watch), and Continue Watching history to populate
  * the Notification Center, fire non-spammy actionable toasts, and trigger
- * optional native browser notifications.
+ * optional native browser or Android notifications.
  */
 export default function NotificationBootstrap() {
   const navigate = useNavigate();
@@ -34,6 +35,10 @@ export default function NotificationBootstrap() {
 
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+
+  useEffect(() => {
+    void refreshNotificationPermission();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

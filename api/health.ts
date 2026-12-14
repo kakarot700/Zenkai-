@@ -20,7 +20,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { corsFor, RELAY_ORIGINS } from "../src/server/guard.js";
+import { corsFor, handleCorsPreflight, RELAY_ORIGINS } from "../src/server/guard.js";
 
 /** The relay budget, reported without its raw value. */
 const LIMIT = Number(process.env.RELAY_RATE_LIMIT ?? 240);
@@ -45,6 +45,8 @@ interface HealthBody {
 }
 
 export default function handler(req: IncomingMessage, res: ServerResponse): void {
+  if (handleCorsPreflight(req, res, "GET, HEAD, OPTIONS")) return;
+
   const headers = {
     "content-type": "application/json; charset=utf-8",
     // A cached health answer is a lie with a timestamp on it.

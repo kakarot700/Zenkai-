@@ -10,6 +10,7 @@ import {
   edgeBaseHeaders,
   edgeDisguisedMediaType,
   edgeFetchUpstream,
+  edgePreflight,
   edgeRewritePlaylist,
   edgeTargetUrl,
   type EdgeContext,
@@ -27,10 +28,13 @@ function looksLikePlaylist(type: string, target: URL, body: ArrayBuffer): boolea
 
 export async function onRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context;
+  if (request.method === "OPTIONS") {
+    return edgePreflight(request, env, "GET, HEAD, OPTIONS");
+  }
   const headers = edgeBaseHeaders(request, env);
 
   if (request.method !== "GET" && request.method !== "HEAD") {
-    headers.set("allow", "GET, HEAD");
+    headers.set("allow", "GET, HEAD, OPTIONS");
     return new Response("Method not allowed", { status: 405, headers });
   }
 

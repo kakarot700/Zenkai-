@@ -16,10 +16,13 @@ import {
 import useFocusTrap from "@/hooks/useFocusTrap";
 import useNotifications, {
   getBrowserNotificationPermission,
+  refreshNotificationPermission,
   requestBrowserNotificationPermission,
+  sendTestNotification,
   type BrowserPermissionState,
   type NotificationItem,
 } from "@/lib/notifications";
+import { isNativeNotificationsAvailable } from "@/lib/androidNotifications";
 import useToasts from "@/lib/toast";
 import {
   buildScheduleDays,
@@ -71,7 +74,19 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
   const [permission, setPermission] = useState<BrowserPermissionState>(() =>
     getBrowserNotificationPermission()
   );
+  const [testingAlert, setTestingAlert] = useState(false);
+  const nativeAndroidAlerts = isNativeNotificationsAvailable();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    let alive = true;
+    void refreshNotificationPermission().then((next) => {
+      if (alive) setPermission(next);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
@@ -153,24 +168,54 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
 
   const toggleBrowserAlerts = async () => {
     if (permission === "unsupported" || permission === "denied") return;
+    const label = nativeAndroidAlerts ? "App notifications" : "Browser alerts";
     if (browserAlerts) {
       setBrowserAlerts(false);
-      push("Browser alerts turned off", "info");
+      push(`${label} turned off`, "info");
       return;
     }
     if (permission === "granted") {
       setBrowserAlerts(true);
-      push("Browser alerts enabled", "success");
+      push(`${label} enabled`, "success");
       return;
     }
     const nextPerm = await requestBrowserNotificationPermission();
     setPermission(nextPerm);
     if (nextPerm === "granted") {
       setBrowserAlerts(true);
-      push("Browser alerts enabled", "success");
+      push(`${label} enabled`, "success");
     } else {
       setBrowserAlerts(false);
-      push("Browser notification permission wasn't granted", "error");
+      push(
+        nativeAndroidAlerts
+          ? "Allow notifications for Zenkai in Android settings"
+          : "Browser notification permission wasn't granted",
+        "error"
+      );
+    }
+  };
+
+  const handleSendTestAlert = async () => {
+    if (testingAlert) return;
+    setTestingAlert(true);
+    try {
+      const outcome = await sendTestNotification();
+      setPermission(outcome.permission);
+      if (outcome.ok) {
+        if (!browserAlerts) setBrowserAlerts(true);
+        push("Test notification sent", "success", {
+          detail:
+            outcome.via === "android"
+              ? "Check your Android notification shade."
+              : "Check your system notifications.",
+        });
+      } else {
+        push("Couldn't send notification", "error", {
+          detail: outcome.reason,
+        });
+      }
+    } finally {
+      setTestingAlert(false);
     }
   };
 
@@ -606,21 +651,26 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
             <div className="flex items-center justify-between gap-4 border-t border-white/[0.1] py-3">
               <div className="min-w-0">
                 <p id={`${titleId}-browser`} className="text-[12.5px] font-semibold text-[var(--ink)]">
-                  Browser notifications
+                  {nativeAndroidAlerts ? "App notifications" : "Browser notifications"}
                 </p>
                 <p className="mt-0.5 text-[11px] leading-snug text-[var(--ink-soft)]">
                   {permission === "unsupported"
-                    ? "Not supported in this browser"
+                    ? "Not supported on this device"
                     : permission === "denied"
-                      ? "Blocked in browser site settings"
+                      ? nativeAndroidAlerts
+                        ? "Blocked in Android app notification settings"
+                        : "Blocked in browser site settings"
                       : browserAlerts && permission === "granted"
-                        ? "Desktop alerts active while Zenkai is open"
+                        ? nativeAndroidAlerts
+                          ? "Android episode alerts active"
+                          : "System alerts active while Zenkai is open"
                         : "Show system alerts when episodes drop"}
                 </p>
               </div>
               <button
                 type="button"
                 role="switch"
+                data-testid="system-notifications-switch"
                 aria-labelledby={`${titleId}-browser`}
                 aria-checked={browserAlerts && permission === "granted"}
                 disabled={permission === "unsupported" || permission === "denied"}
@@ -630,6 +680,30 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
                 <span className="liquid-switch__thumb" />
               </button>
             </div>
+
+            {permission !== "unsupported" && (
+              <div className="flex items-center justify-between gap-3 border-t border-white/[0.1] py-3">
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-semibold text-[var(--ink)]">
+                    Test system alert
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-[var(--ink-soft)]">
+                    {nativeAndroidAlerts
+                      ? "Send a sample alert to your Android notification bar"
+                      : "Verify system notifications work in this browser"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="send-test-notification"
+                  disabled={testingAlert || permission === "denied"}
+                  onClick={() => void handleSendTestAlert()}
+                  className="press shrink-0 rounded-full bg-white/[0.1] px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-white/[0.16] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {testingAlert ? "Sending…" : "Send test"}
+                </button>
+              </div>
+            )}
 
             {items.length > 0 && (
               <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-white/[0.1] pt-3">

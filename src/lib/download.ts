@@ -16,6 +16,8 @@
 //  link when the answer is no, instead of pretending to save.
 // ─────────────────────────────────────────────────────────────
 
+import { isNativeDownloaderAvailable, saveBlobNative } from "./androidDownloader.js";
+
 /** Hosts that serve media as a file with permissive CORS. */
 const OPEN_FILE_HOSTS = new Set([
   "raw.githubusercontent.com",
@@ -152,8 +154,12 @@ export async function saveUrl(
   onProgress?.(100, "done");
 }
 
-/** Hand a finished blob to the browser's download manager. */
+/** Hand a finished blob to the browser's download manager (or Android Downloads in the APK). */
 export function saveBlob(blob: Blob, filename: string) {
+  if (isNativeDownloaderAvailable()) {
+    void saveBlobNative(blob, filename).catch(() => undefined);
+    return "";
+  }
   const href = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -173,7 +179,28 @@ export function saveBlob(blob: Blob, filename: string) {
 }
 
 export interface SaveOutcome {
-  via: "share" | "download";
+  via: "share" | "download" | "native";
+}
+
+/**
+ * Awaitable file saver: writes directly to Android's Downloads folder inside
+ * the native APK (so callers get real errors and completion feedback), and
+ * uses the browser's download manager on web.
+ */
+export async function saveBlobAsync(
+  blob: Blob,
+  filename: string,
+  onProgress?: (percent: number) => void
+): Promise<SaveOutcome> {
+  if (isNativeDownloaderAvailable()) {
+    const res = await saveBlobNative(blob, filename, { onProgress });
+    if (res?.saved) {
+      return { via: "native" };
+    }
+    throw new Error("Could not save file to Android Downloads.");
+  }
+  saveBlob(blob, filename);
+  return { via: "download" };
 }
 
 type SharableNavigator = Navigator & {
@@ -187,7 +214,8 @@ type SharableNavigator = Navigator & {
  * An automatic click after a long download has no user activation left, so
  * mobile engines and in-app browsers quietly drop it — the progress finishes
  * and nothing appears. Called from a press instead, the share sheet ("Save to
- * Files" / "Download") is tried first, then the download manager.
+ * Files" / "Download") is tried first, then native Android Downloads or the
+ * browser download manager.
  */
 export async function saveWithGesture(blob: Blob, filename: string): Promise<SaveOutcome> {
   const nav = navigator as SharableNavigator;
@@ -199,11 +227,10 @@ export async function saveWithGesture(blob: Blob, filename: string): Promise<Sav
     } catch (error) {
       // A cancelled share sheet is a decision, not a failure.
       if (error instanceof DOMException && error.name === "AbortError") throw error;
-      /* otherwise fall through to the download manager */
+      /* otherwise fall through to native Downloads or the browser manager */
     }
   }
-  saveBlob(blob, filename);
-  return { via: "download" };
+  return saveBlobAsync(blob, filename);
 }
 
 /** Keep a blob reachable as a real link (long-press → "Save link" works). */

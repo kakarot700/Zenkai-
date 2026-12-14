@@ -19,7 +19,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { fetchUpstream, targetUrl, upstreamHeaders } from "./media.js";
 import { saveEpisode, type TimeRange } from "../src/lib/episodeDownload.js";
 
-import { corsFor, rateLimit } from "../src/server/guard.js";
+import { applyCorsHeaders, handleCorsPreflight, rateLimit } from "../src/server/guard.js";
 
 /**
  * How long this function may run. A 1080p episode on a slow link can take
@@ -77,13 +77,12 @@ const disposition = (name: string): string => {
 };
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
-  const cors = corsFor(req);
-  res.setHeader("access-control-allow-origin", cors);
-  if (cors !== "*") res.setHeader("vary", "origin");
+  if (handleCorsPreflight(req, res, "GET, OPTIONS")) return;
+  applyCorsHeaders(req, res);
 
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.statusCode = 405;
-    res.setHeader("allow", "GET");
+    res.setHeader("allow", "GET, OPTIONS");
     res.end("Method not allowed");
     return;
   }

@@ -9,6 +9,7 @@
 import {
   edgeFetchUpstream,
   edgeJson,
+  edgePreflight,
   edgeTargetUrl,
   edgeUpstreamHeaders,
   type EdgeContext,
@@ -489,8 +490,11 @@ function runWave(
 
 export async function onRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context;
+  if (request.method === "OPTIONS") {
+    return edgePreflight(request, env, "GET, OPTIONS");
+  }
   if (request.method !== "GET") {
-    return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, OPTIONS" } });
   }
 
   const url = new URL(request.url);

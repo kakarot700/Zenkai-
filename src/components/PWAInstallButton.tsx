@@ -9,15 +9,17 @@ interface PWAInstallButtonProps {
 }
 
 /**
- * Always-accessible Android APK download & app install entry point across
- * toolbar, profile menu, and footer. Inside the native Capacitor APK, it opens
- * the in-app Updater view instead of hiding.
+ * Web-only Android APK download & app install entry point across toolbar,
+ * profile menu, and footer. Hidden inside the installed Capacitor Android app
+ * so users are never prompted to download the app they are already using.
  */
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = "toolbar",
   className,
 }) => {
   const { isCapacitor, isIOS, openSheet } = usePWAInstall();
+
+  if (isCapacitor) return null;
 
   if (variant === "menu") {
     return (
@@ -33,14 +35,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <span className="text-[var(--accent)]">
             <BsPhone size={13} />
           </span>
-          {isCapacitor
-            ? "Android App & Updates"
-            : isIOS
-              ? "Install on iOS"
-              : "Download Android APK"}
+          {isIOS ? "Install on iOS" : "Download Android APK"}
         </span>
         <span className="rounded-full bg-[var(--accent)]/20 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-          {isCapacitor ? "Updates" : "APK"}
+          APK
         </span>
       </button>
     );
@@ -57,16 +55,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         )}
       >
         <BsDownload size={12} className="text-[var(--accent)]" />
-        <span>{isCapacitor ? "Check Android Updates" : "Download Android APK"}</span>
+        <span>Download Android APK</span>
       </button>
     );
   }
 
-  const label = isCapacitor
-    ? "Android App & Updates"
-    : isIOS
-      ? "Install on iOS"
-      : "Download Android APK";
+  const label = isIOS ? "Install on iOS" : "Download Android APK";
 
   return (
     <button
@@ -77,12 +71,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       className={cn("liquid-toolbar__button relative", className)}
     >
       <BsPhone size={15} />
-      {!isCapacitor && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-        />
-      )}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+      />
     </button>
   );
 };

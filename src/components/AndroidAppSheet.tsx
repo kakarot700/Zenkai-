@@ -170,6 +170,8 @@ const AndroidAppSheet: React.FC = () => {
     }
   };
 
+  if (isCapacitor) return null;
+
   return (
     <Sheet
       open={open}

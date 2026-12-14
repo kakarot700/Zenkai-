@@ -442,6 +442,26 @@ test("a cross-origin caller that is not on the allowlist cannot read the answer"
       noOrigin as any
     );
     assert.equal(noOrigin.state.headers["access-control-allow-origin"], "*", "a <video> sends none");
+
+    const capacitorAndroid = fakeRes();
+    await handler(
+      request(`/api/media?u=${encodeURIComponent("https://cdn.test/a.ts")}`, "GET", {
+        origin: "https://localhost",
+      }),
+      capacitorAndroid as any
+    );
+    assert.equal(capacitorAndroid.state.headers["access-control-allow-origin"], "https://localhost");
+
+    const preflight = fakeRes();
+    await handler(
+      request(`/api/media?u=${encodeURIComponent("https://cdn.test/a.ts")}`, "OPTIONS", {
+        origin: "https://localhost",
+      }),
+      preflight as any
+    );
+    assert.equal(preflight.state.statusCode, 204);
+    assert.equal(preflight.state.headers["access-control-allow-origin"], "https://localhost");
+    assert.match(preflight.state.headers["access-control-allow-headers"] ?? "", /Range/i);
   } finally {
     stub.restore();
   }

@@ -3,6 +3,12 @@ import { useMatch } from "react-router-dom";
 import { getShow } from "@/server/allanime";
 import { getBackdropCover } from "@/server/anilist";
 import { getMovie } from "@/lib/movies";
+import useGlassPreferences from "@/lib/glassPreferences";
+import {
+  getCachedCustomWallpaperUrl,
+  loadCustomWallpaper,
+  subscribeCustomWallpaper,
+} from "@/lib/customWallpaper";
 
 type ArtworkSource = "poster" | "banner" | "cover";
 interface Scene {
@@ -45,6 +51,20 @@ export default function SceneBackdrop() {
   const sceneKey = catalogId ? `anime:${catalogId}` : movieId ? `clip:${movieId}` : null;
   const portraitViewport = useSyncExternalStore(subscribeToOrientation, isPortraitViewport, () => false);
   const [scene, setScene] = useState<Scene | null>(null);
+
+  const customWallpaperActive = useGlassPreferences((s) => s.customWallpaperActive);
+  const customWallpaperDim = useGlassPreferences((s) => s.customWallpaperDim);
+  const [customPhotoUrl, setCustomPhotoUrl] = useState<string | null>(getCachedCustomWallpaperUrl);
+
+  useEffect(() => {
+    const unsub = subscribeCustomWallpaper((url) => setCustomPhotoUrl(url));
+    if (customWallpaperActive && !getCachedCustomWallpaperUrl()) {
+      void loadCustomWallpaper().then((url) => {
+        if (url) setCustomPhotoUrl(url);
+      });
+    }
+    return unsub;
+  }, [customWallpaperActive]);
 
   useEffect(() => {
     let alive = true;
@@ -133,10 +153,26 @@ export default function SceneBackdrop() {
   const active = scene?.key === sceneKey && sceneKey !== null;
   // Reframe immediately on rotation, even while a better source is loading.
   const fitted = portraitViewport && Boolean(scene);
+  const showCustomPhoto = customWallpaperActive && Boolean(customPhotoUrl) && !active;
 
   return (
     <>
       <div className="aurora" aria-hidden="true" />
+      {showCustomPhoto && customPhotoUrl && (
+        <div
+          className="custom-wallpaper"
+          aria-hidden="true"
+          data-testid="custom-wallpaper-layer"
+          style={{ ["--custom-wallpaper-dim" as string]: String(customWallpaperDim / 100) }}
+        >
+          <img
+            src={customPhotoUrl}
+            alt=""
+            decoding="async"
+            className="custom-wallpaper__img"
+          />
+        </div>
+      )}
       <div className={`anime-backdrop ${active ? "is-active" : ""}`} aria-hidden="true"
         data-scene={active ? scene.key : undefined} data-title={active ? scene.title : undefined}
         data-layout={portraitViewport ? "portrait" : "landscape"} data-framing={fitted ? "fit" : "cover"}
