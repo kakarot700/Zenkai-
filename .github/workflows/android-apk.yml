@@ -9,30 +9,37 @@ on:
         default: "1.1.0"
   push:
     branches: ["main"]
-    tags: ["v*"]
     paths:
       - "src/**"
       - "public/**"
       - "android/**"
       - "capacitor.config.ts"
       - "package.json"
+      - "bun.lock"
       - "vite.config.ts"
 
 permissions:
   contents: write
 
+concurrency:
+  group: zenkai-android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   android-apk:
     name: Build & Publish Zenkai Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - uses: actions/setup-java@v4
         with:
@@ -41,8 +48,29 @@ jobs:
 
       - uses: android-actions/setup-android@v3
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Restore fallback signing identity
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: zenkai-android-debug-keystore-v1
+
+      - name: Create fallback signing identity when no release keystore is configured
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -dname "CN=Android Debug,O=Zenkai,C=US" \
+              -keyalg RSA -keysize 2048 -validity 10000
+          fi
 
       - name: Resolve version metadata
         id: ver
@@ -52,16 +80,18 @@ jobs:
             BASE_VER=$(node -p "require('./public/android-release.json').versionName || '1.1.0'")
           fi
           CODE=$(( GITHUB_RUN_NUMBER + 2 ))
-          echo "version_name=${BASE_VER}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=$BASE_VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
 
       - name: Build web bundle and sync Android project
-        run: npm run android:sync
+        run: bun run android:sync
 
       - name: Decode signing keystore (optional)
         if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/zenkai-release.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/zenkai-release.jks"
           echo "ZENKAI_KEYSTORE_PATH=$RUNNER_TEMP/zenkai-release.jks" >> "$GITHUB_ENV"
 
       - name: Build signed sideloadable APK
@@ -74,32 +104,39 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease -PversionCode=${{ steps.ver.outputs.version_code }} -PversionName=${{ steps.ver.outputs.version_name }}
 
-      - name: Prepare release package & update manifest
+      - name: Verify APK and publish public website asset
+        env:
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
         run: |
-          mkdir -p release-out
+          mkdir -p release-out public/downloads
           cp android/app/build/outputs/apk/release/app-release.apk release-out/zenkai-latest.apk
+          unzip -t release-out/zenkai-latest.apk
+          apksigner verify --verbose release-out/zenkai-latest.apk
           SHA256=$(sha256sum release-out/zenkai-latest.apk | awk '{print $1}')
           SIZE=$(stat -c%s release-out/zenkai-latest.apk)
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           cat > release-out/android-release.json <<EOF
           {
-            "versionName": "${{ steps.ver.outputs.version_name }}",
-            "versionCode": ${{ steps.ver.outputs.version_code }},
+            "versionName": "$VERSION_NAME",
+            "versionCode": $VERSION_CODE,
             "apkFileName": "zenkai-latest.apk",
-            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/zenkai-latest.apk",
-            "releasePageUrl": "https://github.com/${{ github.repository }}/releases/latest",
-            "sha256": "${SHA256}",
-            "sizeBytes": ${SIZE},
+            "apkUrl": "https://zenkai-roan.vercel.app/downloads/zenkai-latest.apk",
+            "releasePageUrl": "https://zenkai-roan.vercel.app",
+            "sha256": "$SHA256",
+            "sizeBytes": $SIZE,
             "minAndroid": "7.0+",
-            "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+            "publishedAt": "$PUBLISHED_AT",
             "notes": [
-              "Built-in non-Play-Store in-app self-updater",
-              "All 10 server families play directly inside Zenkai Own Player",
-              "Picture-in-Picture, native DownloadManager, and WebView ad shield"
+              "Direct APK download hosted on the official Zenkai website.",
+              "Open the downloaded APK and confirm Install on Android."
             ]
           }
           EOF
+          cp release-out/android-release.json public/android-release.json
+          cp release-out/zenkai-latest.apk public/downloads/zenkai-latest.apk
 
-      - name: Upload APK workflow artifact
+      - name: Upload verified APK build artifact
         uses: actions/upload-artifact@v4
         with:
           name: zenkai-android-apk
@@ -108,16 +145,12 @@ jobs:
             release-out/android-release.json
           retention-days: 90
 
-      - name: Publish rolling latest GitHub Release (for 1-click APK download & auto-updates)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish website download asset
         run: |
-          TAG="android-latest"
-          TITLE="Zenkai Android v${{ steps.ver.outputs.version_name }} (build ${{ steps.ver.outputs.version_code }})"
-          NOTES="Direct sideloadable APK for Android 7.0+ (no Play Store required). Supports built-in in-app updates, Picture-in-Picture, native MP4 downloads, and WebView ad blocking."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-out/zenkai-latest.apk release-out/android-release.json --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
-          else
-            gh release create "$TAG" release-out/zenkai-latest.apk release-out/android-release.json --title "$TITLE" --notes "$NOTES" --latest
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/android-release.json public/downloads/zenkai-latest.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(android): publish APK v${{ steps.ver.outputs.version_name }} build ${{ steps.ver.outputs.version_code }}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
