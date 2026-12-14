@@ -1,9 +1,9 @@
 // Cloudflare Pages mirror of the public Zenkai Android release endpoint.
-// The APK itself is served by the public Vercel static-asset URL.
+// The APK itself is served from Vercel Blob through the public endpoint.
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
 const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
-const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-latest.apk";
+const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-1.1.1.apk";
 
 interface ReleasePayload {
   ok: true;
@@ -22,9 +22,9 @@ interface ReleasePayload {
 
 const FALLBACK: ReleasePayload = {
   ok: true,
-  versionName: "1.1.0",
-  versionCode: 2,
-  apkFileName: "zenkai-latest.apk",
+  versionName: "1.1.1",
+  versionCode: 4,
+  apkFileName: "zenkai-1.1.1.apk",
   apkUrl: APK_URL,
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
@@ -56,12 +56,17 @@ async function resolveRelease(): Promise<ReleasePayload> {
     const notes = Array.isArray(raw.notes)
       ? raw.notes.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 6)
       : FALLBACK.notes;
+    const apkFileName =
+      typeof raw.apkFileName === "string" && /^[\\w.-]+\\.apk$/i.test(raw.apkFileName.trim())
+        ? raw.apkFileName.trim()
+        : FALLBACK.apkFileName;
     return {
       ...FALLBACK,
       versionName:
         typeof raw.versionName === "string" && /^\d+\.\d+(?:\.\d+)?$/.test(raw.versionName)
           ? raw.versionName
           : FALLBACK.versionName,
+      apkFileName,
       versionCode:
         typeof raw.versionCode === "number" && Number.isSafeInteger(raw.versionCode) && raw.versionCode > 0
           ? raw.versionCode
