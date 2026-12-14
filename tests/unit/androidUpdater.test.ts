@@ -88,7 +88,7 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
     untrusted.apkUrl,
     "https://zenkai-roan.vercel.app/api/android-release?download=1"
   );
-  assert.equal(untrusted.apkFileName, "zenkai-latest.apk");
+  assert.equal(untrusted.apkFileName, "zenkai-1.1.1.apk");
 });
 
 test("official APKs are hosted on Zenkai, not on GitHub", () => {
