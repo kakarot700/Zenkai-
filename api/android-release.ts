@@ -59,7 +59,7 @@ async function resolveRelease(): Promise<ReleasePayload> {
         ? raw.versionCode
         : FALLBACK.versionCode;
     const notes = Array.isArray(raw.notes)
-      ? raw.notes.filter((item): item is string => typeof item === "string" && item.trim()).slice(0, 6)
+      ? raw.notes.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 6)
       : FALLBACK.notes;
     const value: ReleasePayload = {
       ...FALLBACK,
