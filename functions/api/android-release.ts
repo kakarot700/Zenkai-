@@ -1,139 +1,121 @@
-// ─────────────────────────────────────────────────────────────
-//  Cloudflare Pages Function: /api/android-release
-//
-//  Edge-native mirror of /api/android-release.ts resolving the
-//  latest sideloadable Zenkai Android APK + 1-click ?download=1.
-// ─────────────────────────────────────────────────────────────
+// Cloudflare Pages mirror of the public Zenkai Android release endpoint.
+// The APK itself is served by the public Vercel static-asset URL.
+const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
+const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
+const APK_URL = `${SITE_ORIGIN}/downloads/zenkai-latest.apk`;
 
-import { edgeBaseHeaders, edgeJson, type EdgeContext, type EdgeEnv } from "./_shared";
-
-interface EdgeReleaseEnv extends EdgeEnv {
-  GITHUB_REPO?: string;
-  ANDROID_APK_URL?: string;
+interface ReleasePayload {
+  ok: true;
+  versionName: string;
+  versionCode: number;
+  apkFileName: string;
+  apkUrl: string;
+  downloadUrl: string;
+  releasePageUrl: string;
+  minAndroid: string;
+  sizeBytes: number | null;
+  publishedAt: string | null;
+  notes: string[];
+  source: "manifest";
 }
 
-const DEFAULT_REPO = "kakarot700/Ani-web";
-const TRUSTED_HOSTS = new Set([
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "raw.githubusercontent.com",
-]);
+const FALLBACK: ReleasePayload = {
+  ok: true,
+  versionName: "1.1.0",
+  versionCode: 2,
+  apkFileName: "zenkai-latest.apk",
+  apkUrl: APK_URL,
+  downloadUrl: "/api/android-release?download=1",
+  releasePageUrl: SITE_ORIGIN,
+  minAndroid: "7.0+",
+  sizeBytes: null,
+  publishedAt: null,
+  notes: ["Direct Zenkai Android APK download.", "Open the downloaded APK and confirm Install."],
+  source: "manifest",
+};
 
-function isTrustedHttpsUrl(raw: unknown): raw is string {
-  if (typeof raw !== "string" || !raw.trim()) return false;
+function responseHeaders(): Headers {
+  return new Headers({
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET, HEAD, OPTIONS",
+    "access-control-allow-headers": "Accept",
+    "x-content-type-options": "nosniff",
+  });
+}
+
+async function resolveRelease(): Promise<ReleasePayload> {
   try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== "https:") return false;
-    const host = url.hostname.toLowerCase();
-    if (TRUSTED_HOSTS.has(host)) return true;
-    for (const h of TRUSTED_HOSTS) {
-      if (host.endsWith(`.${h}`)) return true;
-    }
-    return false;
+    const response = await fetch(MANIFEST_URL, {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!response.ok) return FALLBACK;
+    const raw = (await response.json()) as Record<string, unknown>;
+    const notes = Array.isArray(raw.notes)
+      ? raw.notes.filter((item): item is string => typeof item === "string" && item.trim()).slice(0, 6)
+      : FALLBACK.notes;
+    return {
+      ...FALLBACK,
+      versionName:
+        typeof raw.versionName === "string" && /^\d+\.\d+(?:\.\d+)?$/.test(raw.versionName)
+          ? raw.versionName
+          : FALLBACK.versionName,
+      versionCode:
+        typeof raw.versionCode === "number" && Number.isSafeInteger(raw.versionCode) && raw.versionCode > 0
+          ? raw.versionCode
+          : FALLBACK.versionCode,
+      sizeBytes:
+        typeof raw.sizeBytes === "number" && Number.isSafeInteger(raw.sizeBytes) && raw.sizeBytes > 0
+          ? raw.sizeBytes
+          : null,
+      publishedAt: typeof raw.publishedAt === "string" ? raw.publishedAt : null,
+      minAndroid: typeof raw.minAndroid === "string" ? raw.minAndroid : FALLBACK.minAndroid,
+      notes: notes.length ? notes : FALLBACK.notes,
+    };
   } catch {
-    return false;
+    return FALLBACK;
   }
 }
 
-export async function onRequest(context: EdgeContext & { env: EdgeReleaseEnv }): Promise<Response> {
-  const { request, env } = context;
-  const headers = edgeBaseHeaders(request, env);
-
-  if (request.method === "OPTIONS") {
-    headers.set("access-control-allow-methods", "GET, HEAD, OPTIONS");
-    return new Response(null, { status: 204, headers });
-  }
+export async function onRequest(context: { request: Request }): Promise<Response> {
+  const { request } = context;
+  const headers = responseHeaders();
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return edgeJson(request, env, 405, { ok: false, error: "Method not allowed" });
+    headers.set("content-type", "application/json; charset=utf-8");
+    return new Response(JSON.stringify({ ok: false, error: "Method not allowed" }), { status: 405, headers });
   }
-
-  const repoRaw = (env?.GITHUB_REPO || DEFAULT_REPO).trim();
-  const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoRaw) ? repoRaw : DEFAULT_REPO;
-  const envApk = env?.ANDROID_APK_URL;
-  const hasEnv = isTrustedHttpsUrl(envApk);
-
-  let release = {
-    ok: true as const,
-    versionName: "1.1.0",
-    versionCode: 2,
-    apkFileName: "zenkai-latest.apk",
-    apkUrl: hasEnv
-      ? envApk
-      : `https://github.com/${safeRepo}/releases/latest/download/zenkai-latest.apk`,
-    downloadUrl: "/api/android-release?download=1",
-    releasePageUrl: `https://github.com/${safeRepo}/releases/latest`,
-    minAndroid: "7.0+",
-    sizeBytes: null as number | null,
-    publishedAt: null as string | null,
-    notes: [
-      "Built-in non-Play-Store in-app self-updater with live progress",
-      "All 10 server families play directly inside Zenkai Own Player",
-      "Picture-in-Picture, native DownloadManager, and WebView ad shield",
-    ],
-    source: (hasEnv ? "env" : "manifest") as "github" | "env" | "manifest",
-  };
-
-  if (!hasEnv) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      const ghRes = await fetch(`https://api.github.com/repos/${safeRepo}/releases/latest`, {
-        signal: controller.signal,
-        headers: {
-          accept: "application/vnd.github+json",
-          "user-agent": "Zenkai-Release-Resolver/1.1",
-        },
-      }).finally(() => clearTimeout(timer));
-
-      if (ghRes.ok) {
-        const json = (await ghRes.json()) as {
-          tag_name?: string;
-          name?: string;
-          body?: string;
-          html_url?: string;
-          published_at?: string;
-          assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
-        };
-        const apkAsset = (json.assets ?? []).find(
-          (a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk")
-        );
-        const verMatch = `${json.name ?? ""} ${json.tag_name ?? ""}`.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
-        const codeMatch = `${json.name ?? ""} ${json.body ?? ""}`.match(/build\s+(\d+)/i);
-        if (apkAsset?.browser_download_url && isTrustedHttpsUrl(apkAsset.browser_download_url)) {
-          release = {
-            ...release,
-            versionName: verMatch?.[1] || release.versionName,
-            versionCode: codeMatch ? Number(codeMatch[1]) : release.versionCode,
-            apkFileName:
-              apkAsset.name && /^[\w.-]+\.apk$/i.test(apkAsset.name)
-                ? apkAsset.name
-                : release.apkFileName,
-            apkUrl: apkAsset.browser_download_url,
-            releasePageUrl:
-              json.html_url && isTrustedHttpsUrl(json.html_url)
-                ? json.html_url
-                : release.releasePageUrl,
-            sizeBytes: typeof apkAsset.size === "number" && apkAsset.size > 0 ? apkAsset.size : null,
-            publishedAt: typeof json.published_at === "string" ? json.published_at : null,
-            source: "github",
-          };
-        }
-      }
-    } catch {
-      // Fall back to manifest defaults
-    }
-  }
-
   const url = new URL(request.url);
   if (url.searchParams.get("download") === "1") {
-    if (!isTrustedHttpsUrl(release.apkUrl)) {
-      return edgeJson(request, env, 502, { ok: false, error: "Invalid release download URL" });
+    try {
+      const check = await fetch(APK_URL, {
+        method: "HEAD",
+        cache: "no-store",
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!check.ok) {
+        headers.set("content-type", "application/json; charset=utf-8");
+        headers.set("cache-control", "no-store");
+        return new Response(
+          JSON.stringify({ ok: false, error: "The latest APK has not finished publishing yet. Please try again shortly." }),
+          { status: 503, headers }
+        );
+      }
+    } catch {
+      headers.set("content-type", "application/json; charset=utf-8");
+      headers.set("cache-control", "no-store");
+      return new Response(
+        JSON.stringify({ ok: false, error: "The APK download is temporarily unavailable. Please try again shortly." }),
+        { status: 503, headers }
+      );
     }
-    headers.set("location", release.apkUrl);
+    headers.set("location", APK_URL);
     headers.set("cache-control", "no-store");
     return new Response(null, { status: 302, headers });
   }
-
-  return edgeJson(request, env, 200, release, "public, max-age=180, stale-while-revalidate=300");
+  const release = await resolveRelease();
+  headers.set("content-type", "application/json; charset=utf-8");
+  headers.set("cache-control", "public, max-age=60, stale-while-revalidate=120");
+  return new Response(request.method === "HEAD" ? null : JSON.stringify(release), { status: 200, headers });
 }
