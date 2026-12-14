@@ -23,9 +23,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
 
-      - run: npm ci
+      - name: Install Bun
+        run: |
+          curl -fsSL https://bun.sh/install | bash
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+
+      - run: bun install --frozen-lockfile
 
       # `tsc` covers src/ and api/; the second pass covers the tests, which
       # used to drift silently because tsconfig never included them.
@@ -60,9 +64,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
 
-      - run: npm ci
+      - name: Install Bun
+        run: |
+          curl -fsSL https://bun.sh/install | bash
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+
+      - run: bun install --frozen-lockfile
 
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
