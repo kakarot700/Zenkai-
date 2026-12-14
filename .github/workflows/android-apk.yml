@@ -28,6 +28,8 @@ concurrency:
 jobs:
   android-apk:
     name: Build & Publish Zenkai Android APK
+    # Publishing the APK commits static assets back to main; do not rebuild on that bot commit.
+    if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(android): publish APK') }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
