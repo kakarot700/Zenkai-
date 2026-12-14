@@ -269,7 +269,7 @@ const AndroidAppSheet: React.FC = () => {
               <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-3 text-[11.5px] text-[var(--ink-soft)]">
                 <span className="inline-flex items-center gap-1.5">
                   <BsShieldCheck size={13} className="text-[var(--success)]" />
-                  1. Tap Download APK · 2. Open the downloaded file · 3. Tap Install
+                  1. Tap Download APK · 2. Open the file · 3. Allow this source if Android asks · 4. Tap Install
                 </span>
                 <a
                   href={release.releasePageUrl}
