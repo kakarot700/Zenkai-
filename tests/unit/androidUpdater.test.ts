@@ -88,7 +88,7 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
     untrusted.apkUrl,
     "https://zenkai-roan.vercel.app/api/android-release?download=1"
   );
-  assert.equal(untrusted.apkFileName, "zenkai-1.1.1.apk");
+  assert.equal(untrusted.apkFileName, "zenkai-1.2.0.apk");
 });
 
 test("official APKs are hosted on Zenkai, not on GitHub", () => {
@@ -100,6 +100,9 @@ test("official APKs are hosted on Zenkai, not on GitHub", () => {
     FALLBACK_ANDROID_RELEASE.releasePageUrl,
     "https://zenkai-roan.vercel.app"
   );
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.2.0");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 5);
+  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.2.0.apk");
   assert.equal(
     isSafeApkDownloadUrl("https://zenkai-roan.vercel.app/api/android-release?download=1"),
     true
