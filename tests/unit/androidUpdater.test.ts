@@ -70,7 +70,7 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
     apkFileName: "zenkai-1.4.2.apk",
     apkUrl: "https://zenkai-roan.vercel.app/downloads/zenkai-1.4.2.apk",
     sizeBytes: 15_728_640,
-    source: "github",
+    source: "manifest",
   });
   assert.equal(safe.versionName, "1.4.2");
   assert.equal(safe.versionCode, 9);
