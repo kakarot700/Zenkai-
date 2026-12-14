@@ -18,6 +18,7 @@ const ENTRIES = [
   "api/health.ts",
   "api/media.ts",
   "api/source.ts",
+  "api/android-release.ts",
   "api/themes.ts",
   "api/theme-download.ts",
 ];
