@@ -47,6 +47,7 @@ public class ZenkaiUpdaterPlugin extends Plugin {
     private static final long MAX_APK_BYTES = 250L * 1024L * 1024L;
 
     private static final Set<String> ALLOWED_UPDATE_HOSTS = new HashSet<>(Arrays.asList(
+        "zenkai-roan.vercel.app",
         "github.com",
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
