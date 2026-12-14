@@ -146,7 +146,7 @@ export function parseReleaseManifest(raw: unknown, sameOriginHost?: string | nul
   const apkFileName =
     typeof obj.apkFileName === "string" && /^[\w.-]+\.apk$/i.test(obj.apkFileName.trim())
       ? obj.apkFileName.trim()
-      : "zenkai-latest.apk";
+      : "zenkai-1.1.1.apk";
   const sizeBytes =
     typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) && obj.sizeBytes > 0
       ? Math.floor(obj.sizeBytes)
