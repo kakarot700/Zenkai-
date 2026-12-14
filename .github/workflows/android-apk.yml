@@ -114,7 +114,9 @@ jobs:
           mkdir -p release-out public/downloads
           cp android/app/build/outputs/apk/release/app-release.apk release-out/zenkai-latest.apk
           unzip -t release-out/zenkai-latest.apk
-          apksigner verify --verbose release-out/zenkai-latest.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose release-out/zenkai-latest.apk
           SHA256=$(sha256sum release-out/zenkai-latest.apk | awk '{print $1}')
           SIZE=$(stat -c%s release-out/zenkai-latest.apk)
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
