@@ -443,6 +443,12 @@ export interface WatchProgress {
 const LEGACY_CW_KEY = "otaku-cw";
 const HISTORY_KEY = "otaku-watch-history";
 
+function notifyWatchHistoryChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("zenkai:watch-history-updated"));
+  }
+}
+
 export function getWatchHistory(): WatchProgress[] {
   try {
     const raw = deviceStorage.getItem(HISTORY_KEY) ?? deviceStorage.getItem(LEGACY_CW_KEY);
@@ -475,9 +481,11 @@ export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void 
   const id = canonicalId(item.id);
   const rest = getWatchHistory().filter((p) => !(p.id === id && p.ep === item.ep && p.lang === item.lang));
   deviceStorage.setItem(HISTORY_KEY, JSON.stringify([{ ...item, id, updatedAt: Date.now() }, ...rest.slice(0, 499)]));
+  notifyWatchHistoryChanged();
 }
 
 export function clearWatchHistory(): void {
   deviceStorage.removeItem(LEGACY_CW_KEY);
   deviceStorage.removeItem(HISTORY_KEY);
+  notifyWatchHistoryChanged();
 }
