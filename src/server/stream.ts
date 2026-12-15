@@ -484,6 +484,25 @@ export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void 
   notifyWatchHistoryChanged();
 }
 
+/** Replace the local history with a validated cloud snapshot after account sign-in. */
+export function restoreWatchHistory(items: WatchProgress[]): void {
+  const safe = (Array.isArray(items) ? items : [])
+    .filter((item) =>
+      item &&
+      typeof item.id === "string" &&
+      typeof item.title === "string" &&
+      Number.isFinite(item.ep) &&
+      Number.isFinite(item.updatedAt) &&
+      (item.lang === "sub" || item.lang === "dub")
+    )
+    .map((item) => ({ ...item, id: canonicalId(item.id) }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 500);
+  deviceStorage.setItem(HISTORY_KEY, JSON.stringify(safe));
+  deviceStorage.removeItem(LEGACY_CW_KEY);
+  notifyWatchHistoryChanged();
+}
+
 export function clearWatchHistory(): void {
   deviceStorage.removeItem(LEGACY_CW_KEY);
   deviceStorage.removeItem(HISTORY_KEY);
