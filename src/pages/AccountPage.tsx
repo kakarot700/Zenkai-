@@ -1,18 +1,24 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { FcGoogle } from "react-icons/fc";
+import { Browser } from "@capacitor/browser";
+import { Capacitor } from "@capacitor/core";
 import { Link } from "react-router-dom";
 import { BsArrowLeft, BsCheckCircleFill, BsEnvelope, BsLock, BsPerson } from "react-icons/bs";
 import useAuthStore from "@/hooks/useAuthStore";
-import { isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
+import { getAuthRedirectUrl, isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
 
-type AuthMode = "sign-in" | "sign-up";
+type AuthMode = "sign-in" | "sign-up" | "magic-link" | "reset-password";
 
 export default function AccountPage() {
   const user = useAuthStore((state) => state.user);
   const ready = useAuthStore((state) => state.ready);
+  const recoveryMode = useAuthStore((state) => state.recoveryMode);
+  const authError = useAuthStore((state) => state.authError);
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -38,17 +44,40 @@ export default function AccountPage() {
   const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!supabase) return;
+    const cleanEmail = email.trim().toLowerCase();
     setLoading(true);
     setMessage("");
     setError("");
     try {
+      if (mode === "magic-link") {
+        const { error: authError } = await supabase.auth.signInWithOtp({
+          email: cleanEmail,
+          options: {
+            shouldCreateUser: false,
+            emailRedirectTo: getAuthRedirectUrl(),
+          },
+        });
+        if (authError) throw authError;
+        setMessage("Your sign-in link has been sent. Open it on this device to continue.");
+        return;
+      }
+
+      if (mode === "reset-password") {
+        const { error: authError } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+          redirectTo: getAuthRedirectUrl(),
+        });
+        if (authError) throw authError;
+        setMessage("Password reset instructions have been sent if that email has an account.");
+        return;
+      }
+
       if (mode === "sign-up") {
         const { data, error: authError } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: cleanEmail,
           password,
           options: {
             data: { display_name: name.trim() },
-            emailRedirectTo: "https://zenkai-roan.vercel.app/",
+            emailRedirectTo: getAuthRedirectUrl(),
           },
         });
         if (authError) throw authError;
@@ -61,7 +90,7 @@ export default function AccountPage() {
         }
       } else {
         const { error: authError } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+          email: cleanEmail,
           password,
         });
         if (authError) throw authError;
@@ -69,6 +98,53 @@ export default function AccountPage() {
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Authentication failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const signInWithGoogle = async () => {
+    if (!supabase) return;
+    setLoading(true);
+    setMessage("");
+    setError("");
+    try {
+      const native = Capacitor.isNativePlatform();
+      const { data, error: authError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: getAuthRedirectUrl(),
+          skipBrowserRedirect: native,
+          queryParams: { prompt: "select_account" },
+        },
+      });
+      if (authError) throw authError;
+      if (native && data.url) await Browser.open({ url: data.url });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Google sign-in could not be started.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const updateRecoveredPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase) return;
+    if (newPassword.length < 8) {
+      setError("Use a password with at least 8 characters.");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setMessage("");
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
+      useAuthStore.getState().setRecoveryMode(false);
+      setNewPassword("");
+      setMessage("Your password has been updated.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update your password.");
     } finally {
       setLoading(false);
     }
@@ -110,7 +186,10 @@ export default function AccountPage() {
     setError("");
     const { error: authError } = await supabase.auth.signOut();
     if (authError) setError(authError.message);
-    else setMessage("You have signed out. Your local library remains on this device.");
+    else {
+      useAuthStore.getState().setRecoveryMode(false);
+      setMessage("You have signed out. Your local library remains on this device.");
+    }
     setLoading(false);
   };
 
@@ -126,12 +205,12 @@ export default function AccountPage() {
             Zenkai account
           </p>
           <h1 className="text-[26px] font-semibold tracking-[-0.04em] text-white sm:text-[32px]">
-            {user ? "Your account" : mode === "sign-in" ? "Welcome back" : "Create your account"}
+            {user ? "Your account" : mode === "sign-in" ? "Welcome back" : mode === "sign-up" ? "Create your account" : mode === "magic-link" ? "Sign in without a password" : "Reset your password"}
           </h1>
           <p className="mt-2 max-w-lg text-[13px] leading-relaxed text-white/60">
             {user
               ? "Your profile and anime library can follow you between devices."
-              : "Sign in to keep your watchlist and episode progress synced across your devices."}
+              : "Use Google, an email link or a password. Or keep using Zenkai as a guest."}
           </p>
         </div>
 
@@ -144,6 +223,12 @@ export default function AccountPage() {
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
             Restoring your session…
           </div>
+        ) : user && recoveryMode ? (
+          <form onSubmit={(event) => void updateRecoveredPassword(event)} className="space-y-4">
+            <h2 className="text-lg font-semibold text-white">Choose a new password</h2>
+            <input value={newPassword} onChange={(event) => setNewPassword(event.target.value)} type="password" required minLength={8} autoComplete="new-password" placeholder="New password (at least 8 characters)" className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-[14px] text-white outline-none placeholder:text-white/35 focus:border-white/30" />
+            <button disabled={loading} className="rounded-full bg-white px-5 py-2.5 text-[12px] font-bold text-[#15182b] disabled:opacity-50">{loading ? "Saving…" : "Update password"}</button>
+          </form>
         ) : user ? (
           <div className="space-y-5">
             <div className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-4">
@@ -186,14 +271,22 @@ export default function AccountPage() {
           </div>
         ) : (
           <>
-            <div className="mb-5 grid grid-cols-2 rounded-full bg-black/20 p-1">
+            <button type="button" onClick={() => void signInWithGoogle()} disabled={loading || !supabase} className="flex w-full items-center justify-center gap-3 rounded-full bg-white px-5 py-3 text-[13px] font-bold text-[#171717] transition hover:bg-white/90 disabled:opacity-50">
+              <FcGoogle size={19} /> Continue with Google
+            </button>
+            <div className="my-5 flex items-center gap-3 text-[10px] font-bold uppercase tracking-[0.18em] text-white/35">
+              <span className="h-px flex-1 bg-white/10" /> or use email <span className="h-px flex-1 bg-white/10" />
+            </div>
+            {mode === "sign-in" || mode === "sign-up" ? <div className="mb-5 grid grid-cols-2 rounded-full bg-black/20 p-1">
               <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-in" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
                 Sign in
               </button>
               <button type="button" onClick={() => { setMode("sign-up"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-up" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
                 Create account
               </button>
-            </div>
+            </div> : (
+              <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className="mb-5 text-[12px] font-semibold text-white/65 hover:text-white">← Back to sign in</button>
+            )}
 
             <form onSubmit={(event) => void submitAuth(event)} className="space-y-3">
               {mode === "sign-up" && (
@@ -206,20 +299,32 @@ export default function AccountPage() {
                 <BsEnvelope className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
                 <input value={email} onChange={(event) => setEmail(event.target.value)} type="email" required autoCapitalize="none" autoComplete="email" placeholder="Email address" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
               </label>
-              <label className="relative block">
-                <BsLock className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
-                <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" required minLength={8} autoComplete={mode === "sign-up" ? "new-password" : "current-password"} placeholder="Password (at least 8 characters)" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
-              </label>
+              {(mode === "sign-in" || mode === "sign-up") && (
+                <label className="relative block">
+                  <BsLock className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
+                  <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" required minLength={8} autoComplete={mode === "sign-up" ? "new-password" : "current-password"} placeholder="Password (at least 8 characters)" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
+                </label>
+              )}
               <button disabled={loading} className="mt-2 w-full rounded-full bg-white px-5 py-3 text-[12px] font-bold text-[#15182b] transition hover:bg-white/90 disabled:opacity-50">
-                {loading ? "Please wait…" : mode === "sign-in" ? "Sign in to Zenkai" : "Create my account"}
+                {loading ? "Please wait…" : mode === "sign-in" ? "Sign in to Zenkai" : mode === "sign-up" ? "Create my account" : mode === "magic-link" ? "Email me a sign-in link" : "Send password reset link"}
               </button>
             </form>
+            {mode === "sign-in" && (
+              <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-[11px] font-semibold text-white/55">
+                <button type="button" onClick={() => { setMode("magic-link"); setMessage(""); setError(""); }} className="hover:text-white">Email me a sign-in link</button>
+                <button type="button" onClick={() => { setMode("reset-password"); setMessage(""); setError(""); }} className="hover:text-white">Forgot password?</button>
+              </div>
+            )}
+            <div className="mt-6 border-t border-white/10 pt-5 text-center">
+              <p className="mb-3 text-[11px] leading-relaxed text-white/45">No account needed. Keep browsing and using your local library as a guest.</p>
+              <Link to="/" className="inline-flex rounded-full border border-white/15 px-5 py-2.5 text-[12px] font-semibold text-white/85 transition hover:bg-white/10">Continue as guest</Link>
+            </div>
           </>
         )}
 
-        {(message || error) && (
+        {(message || error || authError) && (
           <p role="status" className={`mt-4 rounded-2xl p-3 text-[12px] leading-relaxed ${error ? "border border-rose-300/20 bg-rose-200/[0.06] text-rose-100" : "border border-emerald-300/20 bg-emerald-200/[0.06] text-emerald-100"}`}>
-            {error || message}
+            {error || authError || message}
           </p>
         )}
       </section>
