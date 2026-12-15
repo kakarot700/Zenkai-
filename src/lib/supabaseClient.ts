@@ -20,4 +20,4 @@ export const isSupabaseConfigured = Boolean(supabase);
 export const authRedirectUrl = (
   import.meta.env.VITE_SUPABASE_REDIRECT_URL?.trim() ||
   "https://zenkai-roan.vercel.app"
-).replace(/\\/$/, "");
+).replace(/\/$/, "");
