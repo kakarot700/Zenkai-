@@ -21,6 +21,7 @@ export interface CloudUserList {
 
 export interface CloudSnapshot {
   userlist: CloudUserList;
+  profile: { favoriteIds: string[] };
   watchHistory: CloudWatchProgress[];
   glass: Record<string, unknown> | null;
   player: Record<string, unknown> | null;
@@ -68,6 +69,12 @@ export function mergeCloudSnapshot(
   }
 
   return {
+    profile: {
+      favoriteIds: [...new Set([
+        ...(local.profile?.favoriteIds ?? []),
+        ...(cloud.profile?.favoriteIds ?? []),
+      ])],
+    },
     userlist: {
       entries: { ...(local.userlist.entries ?? {}), ...(cloud.userlist.entries ?? {}) },
       watched,
