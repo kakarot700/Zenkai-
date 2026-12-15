@@ -23,11 +23,12 @@
     "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test"
   },
   "dependencies": {
-    "@supabase/supabase-js": "2.95.0",
     "@capacitor/android": "^7",
     "@capacitor/app": "^7",
+    "@capacitor/browser": "7.0.5",
     "@capacitor/cli": "^7",
     "@capacitor/core": "^7",
+    "@supabase/supabase-js": "2.95.0",
     "clsx": "2.1.1",
     "driver.js": "^1.14.0",
     "hls.js": "^1.7.5",

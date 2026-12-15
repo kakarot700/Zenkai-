@@ -1,15 +1,19 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { FcGoogle } from "react-icons/fc";
+import { Browser } from "@capacitor/browser";
+import { Capacitor } from "@capacitor/core";
 import { Link } from "react-router-dom";
 import { BsArrowLeft, BsCheckCircleFill, BsEnvelope, BsLock, BsPerson } from "react-icons/bs";
 import useAuthStore from "@/hooks/useAuthStore";
-import { authRedirectUrl, isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
+import { getAuthRedirectUrl, isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
 
-type AuthMode = "sign-in" | "sign-up" | "reset";
+type AuthMode = "sign-in" | "sign-up" | "reset" | "magic-link";
 
 export default function AccountPage() {
   const user = useAuthStore((state) => state.user);
   const ready = useAuthStore((state) => state.ready);
   const recoveryMode = useAuthStore((state) => state.recoveryMode);
+  const authError = useAuthStore((state) => state.authError);
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -44,9 +48,22 @@ export default function AccountPage() {
     setMessage("");
     setError("");
     try {
+      if (mode === "magic-link") {
+        const { error: magicError } = await supabase.auth.signInWithOtp({
+          email: email.trim().toLowerCase(),
+          options: {
+            shouldCreateUser: false,
+            emailRedirectTo: getAuthRedirectUrl(),
+          },
+        });
+        if (magicError) throw magicError;
+        setMessage("Your sign-in link has been sent. Open it on this device to continue.");
+        return;
+      }
+
       if (mode === "reset") {
         const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo: authRedirectUrl,
+          redirectTo: getAuthRedirectUrl("recovery"),
         });
         if (resetError) throw resetError;
         setMessage("If that email is registered, password reset instructions will be sent.");
@@ -60,7 +77,7 @@ export default function AccountPage() {
           password,
           options: {
             data: { display_name: name.trim() },
-            emailRedirectTo: authRedirectUrl,
+            emailRedirectTo: getAuthRedirectUrl(),
           },
         });
         if (authError) throw authError;
@@ -81,6 +98,31 @@ export default function AccountPage() {
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Authentication failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const signInWithGoogle = async () => {
+    if (!supabase) return;
+    setLoading(true);
+    setMessage("");
+    setError("");
+    useAuthStore.getState().setAuthError(null);
+    try {
+      const native = Capacitor.isNativePlatform();
+      const { data, error: authError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: getAuthRedirectUrl(),
+          skipBrowserRedirect: native,
+          queryParams: { prompt: "select_account" },
+        },
+      });
+      if (authError) throw authError;
+      if (native && data.url) await Browser.open({ url: data.url });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Google sign-in could not be started.");
     } finally {
       setLoading(false);
     }
@@ -161,18 +203,18 @@ export default function AccountPage() {
             Zenkai account
           </p>
           <h1 className="text-[26px] font-semibold tracking-[-0.04em] text-white sm:text-[32px]">
-            {user ? "Your account" : mode === "sign-in" ? "Welcome back" : "Create your account"}
+            {user ? "Your account" : mode === "sign-in" ? "Welcome back" : mode === "sign-up" ? "Create your account" : mode === "magic-link" ? "Sign in without a password" : "Reset your password"}
           </h1>
           <p className="mt-2 max-w-lg text-[13px] leading-relaxed text-white/60">
             {user
               ? "Your profile and anime library can follow you between devices."
-              : "Sign in to keep your watchlist and episode progress synced across your devices."}
+              : "Use Google, an email link or your password. You can also continue as a guest."}
           </p>
         </div>
 
         {!isSupabaseConfigured ? (
           <div className="rounded-2xl border border-amber-300/20 bg-amber-200/[0.06] p-4 text-[13px] leading-relaxed text-amber-100">
-            Account services are not configured on this deployment yet. Local browsing still works.
+            Account services are not configured on this deployment yet. Local browsing still works. <Link to="/" className="ml-1 font-semibold underline">Continue as guest</Link>.
           </div>
         ) : !ready ? (
           <div className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-4 text-[13px] text-white/70">
@@ -243,7 +285,13 @@ export default function AccountPage() {
           </div>
         ) : (
           <>
-            {mode !== "reset" ? (
+            <button type="button" onClick={() => void signInWithGoogle()} disabled={loading || !supabase} className="flex w-full items-center justify-center gap-3 rounded-full bg-white px-5 py-3 text-[13px] font-bold text-[#171717] transition hover:bg-white/90 disabled:opacity-50">
+              <FcGoogle size={19} /> Continue with Google
+            </button>
+            <div className="my-5 flex items-center gap-3 text-[10px] font-bold uppercase tracking-[0.18em] text-white/35">
+              <span className="h-px flex-1 bg-white/10" /> or use email <span className="h-px flex-1 bg-white/10" />
+            </div>
+            {mode !== "reset" && mode !== "magic-link" ? (
               <div className="mb-5 grid grid-cols-2 rounded-full bg-black/20 p-1">
                 <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-in" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
                   Sign in
@@ -253,7 +301,7 @@ export default function AccountPage() {
                 </button>
               </div>
             ) : (
-              <p className="mb-5 text-[13px] text-white/60">Enter your account email and we’ll send a secure reset link.</p>
+              <p className="mb-5 text-[13px] text-white/60">{mode === "magic-link" ? "Enter your email and we’ll send a password-free sign-in link." : "Enter your account email and we’ll send a secure reset link."}</p>
             )}
 
             <form onSubmit={(event) => void submitAuth(event)} className="space-y-3">
@@ -267,29 +315,34 @@ export default function AccountPage() {
                 <BsEnvelope className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
                 <input value={email} onChange={(event) => setEmail(event.target.value)} type="email" required autoCapitalize="none" autoComplete="email" placeholder="Email address" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
               </label>
-              {mode !== "reset" && <label className="relative block">
+              {mode !== "reset" && mode !== "magic-link" && <label className="relative block">
                 <BsLock className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
                 <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" required minLength={8} autoComplete={mode === "sign-up" ? "new-password" : "current-password"} placeholder="Password (at least 8 characters)" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
               </label>}
               <button disabled={loading} className="mt-2 w-full rounded-full bg-white px-5 py-3 text-[12px] font-bold text-[#15182b] transition hover:bg-white/90 disabled:opacity-50">
-                {loading ? "Please wait…" : mode === "reset" ? "Send reset link" : mode === "sign-in" ? "Sign in to Zenkai" : "Create my account"}
+                {loading ? "Please wait…" : mode === "reset" ? "Send reset link" : mode === "magic-link" ? "Email me a sign-in link" : mode === "sign-in" ? "Sign in to Zenkai" : "Create my account"}
               </button>
             </form>
-            {mode === "reset" ? (
+            {mode === "reset" || mode === "magic-link" ? (
               <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className="mt-4 text-[12px] font-semibold text-white/60 transition hover:text-white">
                 Back to sign in
               </button>
-            ) : (
-              <button type="button" onClick={() => { setMode("reset"); setMessage(""); setError(""); }} className="mt-4 text-[12px] font-semibold text-white/60 transition hover:text-white">
-                Forgot password?
-              </button>
-            )}
+            ) : mode === "sign-in" ? (
+              <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
+                <button type="button" onClick={() => { setMode("magic-link"); setMessage(""); setError(""); }} className="text-[12px] font-semibold text-white/60 transition hover:text-white">Email me a sign-in link</button>
+                <button type="button" onClick={() => { setMode("reset"); setMessage(""); setError(""); }} className="text-[12px] font-semibold text-white/60 transition hover:text-white">Forgot password?</button>
+              </div>
+            ) : null}
+            <div className="mt-6 border-t border-white/10 pt-5 text-center">
+              <p className="mb-3 text-[11px] leading-relaxed text-white/45">No account needed. You can browse and keep a local library as a guest.</p>
+              <Link to="/" className="inline-flex rounded-full border border-white/15 px-5 py-2.5 text-[12px] font-semibold text-white/85 transition hover:bg-white/10">Continue as guest</Link>
+            </div>
           </>
         )}
 
-        {(message || error) && (
+        {(message || error || authError) && (
           <p role="status" className={`mt-4 rounded-2xl p-3 text-[12px] leading-relaxed ${error ? "border border-rose-300/20 bg-rose-200/[0.06] text-rose-100" : "border border-emerald-300/20 bg-emerald-200/[0.06] text-emerald-100"}`}>
-            {error || message}
+            {error || authError || message}
           </p>
         )}
       </section>
