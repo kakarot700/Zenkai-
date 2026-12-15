@@ -73,8 +73,8 @@ function collectLocalSnapshot(): CloudSnapshot {
 
 function applyCloudSnapshot(snapshot: CloudSnapshot) {
   useCurrentUser.getState().setFavorites(snapshot.profile?.favoriteIds ?? []);
-  restoreWatchHistory((snapshot.watchHistory ?? []) as WatchProgress[]);
-  useUserList.setState(snapshot.userlist as Parameters<typeof useUserList.setState>[0]);
+  restoreWatchHistory(snapshot.watchHistory ?? []);
+  useUserList.setState(snapshot.userlist as unknown as Parameters<typeof useUserList.setState>[0]);
   if (snapshot.glass) {
     useGlassPreferences.setState({
       ...snapshot.glass,
@@ -83,10 +83,10 @@ function applyCloudSnapshot(snapshot: CloudSnapshot) {
     } as Parameters<typeof useGlassPreferences.setState>[0]);
   }
   if (snapshot.player) {
-    usePlayerSettings.setState(snapshot.player as Parameters<typeof usePlayerSettings.setState>[0]);
+    usePlayerSettings.setState(snapshot.player as unknown as Parameters<typeof usePlayerSettings.setState>[0]);
   }
   if (snapshot.notifications) {
-    useNotifications.setState(snapshot.notifications as Parameters<typeof useNotifications.setState>[0]);
+    useNotifications.setState(snapshot.notifications as unknown as Parameters<typeof useNotifications.setState>[0]);
   }
 }
 
@@ -94,7 +94,8 @@ export default function CloudSyncBootstrap() {
   const userId = useAuthStore((state) => state.user?.id ?? null);
 
   useEffect(() => {
-    if (!supabase || !userId) {
+    const client = supabase;
+    if (!client || !userId) {
       useCloudSyncStore.getState().setStatus("idle");
       return;
     }
@@ -115,7 +116,7 @@ export default function CloudSyncBootstrap() {
       useCloudSyncStore.getState().setStatus("syncing");
       try {
         const snapshot = collectLocalSnapshot();
-        const { error } = await supabase
+        const { error } = await client
           .from("zenkai_user_state")
           .upsert({
             user_id: userId,
@@ -154,8 +155,8 @@ export default function CloudSyncBootstrap() {
       try {
         const [{ data: remoteRow, error: stateError }, { data: profile, error: profileError }] =
           await Promise.all([
-            supabase.from("zenkai_user_state").select("data").eq("user_id", userId).maybeSingle(),
-            supabase.from("zenkai_profiles").select("display_name").eq("id", userId).maybeSingle(),
+            client.from("zenkai_user_state").select("data").eq("user_id", userId).maybeSingle(),
+            client.from("zenkai_profiles").select("display_name").eq("id", userId).maybeSingle(),
           ]);
         if (stateError) throw stateError;
         if (profileError) throw profileError;
@@ -178,7 +179,7 @@ export default function CloudSyncBootstrap() {
           authUser?.email?.split("@")[0] ||
           "Zenkai member";
 
-        const { error: saveProfileError } = await supabase.from("zenkai_profiles").upsert({
+        const { error: saveProfileError } = await client.from("zenkai_profiles").upsert({
           id: userId,
           display_name: displayName,
           updated_at: new Date().toISOString(),
