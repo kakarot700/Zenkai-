@@ -184,7 +184,7 @@ export default function CloudSyncBootstrap() {
           // Storage may be unavailable in private or restricted browsing modes.
         }
         const importLocal = shouldImportLocalSnapshot(previousOwnerId, userId, Boolean(remote));
-        if (!remote && !importLocal) resetLocalSnapshot();
+        if (!importLocal) resetLocalSnapshot();
 
         const local = collectLocalSnapshot();
         const merged = mergeCloudSnapshot(local, remote);
