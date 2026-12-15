@@ -443,6 +443,12 @@ export interface WatchProgress {
 const LEGACY_CW_KEY = "otaku-cw";
 const HISTORY_KEY = "otaku-watch-history";
 
+function notifyWatchHistoryChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("zenkai:watch-history-updated"));
+  }
+}
+
 export function getWatchHistory(): WatchProgress[] {
   try {
     const raw = deviceStorage.getItem(HISTORY_KEY) ?? deviceStorage.getItem(LEGACY_CW_KEY);
@@ -475,9 +481,30 @@ export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void 
   const id = canonicalId(item.id);
   const rest = getWatchHistory().filter((p) => !(p.id === id && p.ep === item.ep && p.lang === item.lang));
   deviceStorage.setItem(HISTORY_KEY, JSON.stringify([{ ...item, id, updatedAt: Date.now() }, ...rest.slice(0, 499)]));
+  notifyWatchHistoryChanged();
+}
+
+/** Replace the local history with a validated cloud snapshot after account sign-in. */
+export function restoreWatchHistory(items: WatchProgress[]): void {
+  const safe = (Array.isArray(items) ? items : [])
+    .filter((item) =>
+      item &&
+      typeof item.id === "string" &&
+      typeof item.title === "string" &&
+      Number.isFinite(item.ep) &&
+      Number.isFinite(item.updatedAt) &&
+      (item.lang === "sub" || item.lang === "dub")
+    )
+    .map((item) => ({ ...item, id: canonicalId(item.id) }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 500);
+  deviceStorage.setItem(HISTORY_KEY, JSON.stringify(safe));
+  deviceStorage.removeItem(LEGACY_CW_KEY);
+  notifyWatchHistoryChanged();
 }
 
 export function clearWatchHistory(): void {
   deviceStorage.removeItem(LEGACY_CW_KEY);
   deviceStorage.removeItem(HISTORY_KEY);
+  notifyWatchHistoryChanged();
 }

@@ -1,0 +1,228 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { BsArrowLeft, BsCheckCircleFill, BsEnvelope, BsLock, BsPerson } from "react-icons/bs";
+import useAuthStore from "@/hooks/useAuthStore";
+import { isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
+
+type AuthMode = "sign-in" | "sign-up";
+
+export default function AccountPage() {
+  const user = useAuthStore((state) => state.user);
+  const ready = useAuthStore((state) => state.ready);
+  const [mode, setMode] = useState<AuthMode>("sign-in");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!user || !supabase) return;
+    let active = true;
+    const fallback = typeof user.user_metadata?.display_name === "string"
+      ? user.user_metadata.display_name
+      : "";
+    setDisplayName(fallback);
+    void supabase.from("zenkai_profiles")
+      .select("display_name")
+      .eq("id", user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (active && data?.display_name) setDisplayName(data.display_name);
+      });
+    return () => { active = false; };
+  }, [user]);
+
+  const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase) return;
+    setLoading(true);
+    setMessage("");
+    setError("");
+    try {
+      if (mode === "sign-up") {
+        const { data, error: authError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: { display_name: name.trim() },
+            emailRedirectTo: "https://zenkai-roan.vercel.app/",
+          },
+        });
+        if (authError) throw authError;
+
+        if (data.session) {
+          setMessage("Your Zenkai account is ready. Your library is being synced.");
+        } else {
+          setMessage("Account created. Check your email to confirm your address, then come back to sign in.");
+          setMode("sign-in");
+        }
+      } else {
+        const { error: authError } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (authError) throw authError;
+        setMessage("Signed in. Your Zenkai library is syncing.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Authentication failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase || !user) return;
+    const cleanName = displayName.trim();
+    if (!cleanName || cleanName.length > 80) {
+      setError("Choose a display name between 1 and 80 characters.");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setMessage("");
+    try {
+      const { error: profileError } = await supabase.from("zenkai_profiles").upsert({
+        id: user.id,
+        display_name: cleanName,
+        updated_at: new Date().toISOString(),
+      });
+      if (profileError) throw profileError;
+      const { error: metadataError } = await supabase.auth.updateUser({
+        data: { display_name: cleanName },
+      });
+      if (metadataError) throw metadataError;
+      setMessage("Profile saved.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save your profile.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const signOut = async () => {
+    if (!supabase) return;
+    setLoading(true);
+    setError("");
+    const { error: authError } = await supabase.auth.signOut();
+    if (authError) setError(authError.message);
+    else setMessage("You have signed out. Your local library remains on this device.");
+    setLoading(false);
+  };
+
+  return (
+    <main className="mx-auto w-full max-w-2xl px-4 pb-32 pt-24 sm:px-6">
+      <Link to="/" className="mb-5 inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--ink-soft)] transition hover:text-white">
+        <BsArrowLeft size={14} /> Back to Zenkai
+      </Link>
+
+      <section className="glass-strong liquid-light overflow-hidden rounded-[28px] border border-white/10 p-5 shadow-2xl sm:p-8">
+        <div className="mb-6">
+          <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.22em] text-[var(--accent)]">
+            Zenkai account
+          </p>
+          <h1 className="text-[26px] font-semibold tracking-[-0.04em] text-white sm:text-[32px]">
+            {user ? "Your account" : mode === "sign-in" ? "Welcome back" : "Create your account"}
+          </h1>
+          <p className="mt-2 max-w-lg text-[13px] leading-relaxed text-white/60">
+            {user
+              ? "Your profile and anime library can follow you between devices."
+              : "Sign in to keep your watchlist and episode progress synced across your devices."}
+          </p>
+        </div>
+
+        {!isSupabaseConfigured ? (
+          <div className="rounded-2xl border border-amber-300/20 bg-amber-200/[0.06] p-4 text-[13px] leading-relaxed text-amber-100">
+            Account services are not configured on this deployment yet. Local browsing still works.
+          </div>
+        ) : !ready ? (
+          <div className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-4 text-[13px] text-white/70">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+            Restoring your session…
+          </div>
+        ) : user ? (
+          <div className="space-y-5">
+            <div className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-lg font-bold text-white">
+                {(displayName || user.email || "Z").slice(0, 1).toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-[14px] font-semibold text-white">{displayName || "Zenkai member"}</p>
+                <p className="truncate text-[12px] text-white/50">{user.email}</p>
+              </div>
+              <span className="ml-auto shrink-0 text-[11px] font-semibold text-emerald-200">
+                <BsCheckCircleFill className="mr-1 inline" /> Signed in
+              </span>
+            </div>
+
+            <form onSubmit={saveProfile} className="space-y-3">
+              <label className="block text-[11px] font-semibold text-white/65" htmlFor="zenkai-display-name">Display name</label>
+              <input
+                id="zenkai-display-name"
+                value={displayName}
+                onChange={(event) => setDisplayName(event.target.value)}
+                maxLength={80}
+                autoComplete="name"
+                className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-[14px] text-white outline-none transition placeholder:text-white/30 focus:border-white/30"
+                placeholder="Your name"
+              />
+              <button disabled={loading} className="rounded-full bg-white px-5 py-2.5 text-[12px] font-bold text-[#15182b] transition hover:bg-white/90 disabled:opacity-50">
+                {loading ? "Saving…" : "Save profile"}
+              </button>
+            </form>
+
+            <div className="border-t border-white/10 pt-4">
+              <div className="mb-3 text-[12px] leading-relaxed text-white/55">
+                Your My List, watched episodes, history, reminders and appearance preferences sync to this account. Downloads stay on the device where they were saved.
+              </div>
+              <button type="button" onClick={() => void signOut()} disabled={loading} className="rounded-full border border-white/15 px-5 py-2.5 text-[12px] font-semibold text-white/75 transition hover:bg-white/10 disabled:opacity-50">
+                Sign out
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="mb-5 grid grid-cols-2 rounded-full bg-black/20 p-1">
+              <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-in" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
+                Sign in
+              </button>
+              <button type="button" onClick={() => { setMode("sign-up"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-up" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
+                Create account
+              </button>
+            </div>
+
+            <form onSubmit={(event) => void submitAuth(event)} className="space-y-3">
+              {mode === "sign-up" && (
+                <label className="relative block">
+                  <BsPerson className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={15} />
+                  <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={80} autoComplete="name" placeholder="Display name" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
+                </label>
+              )}
+              <label className="relative block">
+                <BsEnvelope className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
+                <input value={email} onChange={(event) => setEmail(event.target.value)} type="email" required autoCapitalize="none" autoComplete="email" placeholder="Email address" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
+              </label>
+              <label className="relative block">
+                <BsLock className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
+                <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" required minLength={8} autoComplete={mode === "sign-up" ? "new-password" : "current-password"} placeholder="Password (at least 8 characters)" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
+              </label>
+              <button disabled={loading} className="mt-2 w-full rounded-full bg-white px-5 py-3 text-[12px] font-bold text-[#15182b] transition hover:bg-white/90 disabled:opacity-50">
+                {loading ? "Please wait…" : mode === "sign-in" ? "Sign in to Zenkai" : "Create my account"}
+              </button>
+            </form>
+          </>
+        )}
+
+        {(message || error) && (
+          <p role="status" className={`mt-4 rounded-2xl p-3 text-[12px] leading-relaxed ${error ? "border border-rose-300/20 bg-rose-200/[0.06] text-rose-100" : "border border-emerald-300/20 bg-emerald-200/[0.06] text-emerald-100"}`}>
+            {error || message}
+          </p>
+        )}
+      </section>
+    </main>
+  );
+}

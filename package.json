@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "tsc --noEmit && vite build",
     "build:single": "SINGLE_FILE=1 vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
@@ -23,6 +23,7 @@
     "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.95.0",
     "@capacitor/android": "^7",
     "@capacitor/app": "^7",
     "@capacitor/cli": "^7",
