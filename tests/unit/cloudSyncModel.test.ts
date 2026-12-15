@@ -8,6 +8,7 @@ const snapshot = (overrides: Partial<CloudSnapshot> = {}): CloudSnapshot => ({
     watched: {},
     events: [],
   },
+  profile: { favoriteIds: [] },
   watchHistory: [],
   glass: null,
   player: null,
