@@ -46,7 +46,10 @@ export default function AccountPage() {
         const { data, error: authError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: { data: { display_name: name.trim() } },
+          options: {
+            data: { display_name: name.trim() },
+            emailRedirectTo: "https://zenkai-roan.vercel.app/",
+          },
         });
         if (authError) throw authError;
 
