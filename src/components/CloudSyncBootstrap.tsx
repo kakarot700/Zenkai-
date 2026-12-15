@@ -112,7 +112,7 @@ export default function CloudSyncBootstrap() {
       try {
         const snapshot = collectLocalSnapshot();
         const { error } = await supabase
-          .from("user_state")
+          .from("zenkai_user_state")
           .upsert({
             user_id: userId,
             data: snapshot,
@@ -150,8 +150,8 @@ export default function CloudSyncBootstrap() {
       try {
         const [{ data: remoteRow, error: stateError }, { data: profile, error: profileError }] =
           await Promise.all([
-            supabase.from("user_state").select("data").eq("user_id", userId).maybeSingle(),
-            supabase.from("profiles").select("display_name").eq("id", userId).maybeSingle(),
+            supabase.from("zenkai_user_state").select("data").eq("user_id", userId).maybeSingle(),
+            supabase.from("zenkai_profiles").select("display_name").eq("id", userId).maybeSingle(),
           ]);
         if (stateError) throw stateError;
         if (profileError) throw profileError;
@@ -174,7 +174,7 @@ export default function CloudSyncBootstrap() {
           authUser?.email?.split("@")[0] ||
           "Zenkai member";
 
-        const { error: saveProfileError } = await supabase.from("profiles").upsert({
+        const { error: saveProfileError } = await supabase.from("zenkai_profiles").upsert({
           id: userId,
           display_name: displayName,
           updated_at: new Date().toISOString(),
