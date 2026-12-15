@@ -23,6 +23,7 @@
     "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.95.0",
     "@capacitor/android": "^7",
     "@capacitor/app": "^7",
     "@capacitor/cli": "^7",
