@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { BsBookmarkHeartFill, BsClockHistory, BsGear, BsGraphUpArrow } from "react-icons/bs";
 import useCurrentUser from "@/hooks/useCurrentUser";
+import useAuthStore from "@/hooks/useAuthStore";
 import useFocusTrap from "@/hooks/useFocusTrap";
 import ProfileAvatar from "./ProfileAvatar";
 import PWAInstallButton from "./PWAInstallButton";
@@ -23,27 +24,34 @@ const LINKS = [
  */
 const AccountMenu: React.FC<AccountMenuProps> = ({ visable, onClose }) => {
   const { data } = useCurrentUser();
+  const user = useAuthStore((state) => state.user);
+  const accountName = typeof user?.user_metadata?.display_name === "string" && user.user_metadata.display_name.trim()
+    ? user.user_metadata.display_name.trim()
+    : user?.email ?? data.name;
   const trapRef = useFocusTrap<HTMLDivElement>(Boolean(visable));
 
   if (!visable) return null;
 
   return (
-    <div ref={trapRef} role="dialog" aria-label="Local profile" tabIndex={-1} className="glass-strong liquid-light liquid-popover absolute right-0 top-[calc(100%+14px)] w-[280px] max-w-[calc(100vw-2rem)] p-5">
+    <div ref={trapRef} role="dialog" aria-label="Zenkai account" tabIndex={-1} className="glass-strong liquid-light liquid-popover absolute right-0 top-[calc(100%+14px)] w-[280px] max-w-[calc(100vw-2rem)] p-5">
       <div className="flex items-center gap-3">
         <div className="h-10 w-10 overflow-hidden rounded-full">
           <ProfileAvatar />
         </div>
         <div className="min-w-0">
-          <p className="truncate text-[14px] font-semibold text-[var(--ink)]">{data.name}</p>
+          <p className="truncate text-[14px] font-semibold text-[var(--ink)]">{accountName}</p>
           <p className="truncate text-[11.5px] text-[var(--ink-soft)]">
-            Saved on this device
+            {user?.email ? "Zenkai account" : "Guest profile · This device"}
           </p>
         </div>
       </div>
 
       <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-soft)]">
-        No account needed. Your list, history and stats live in this browser only.
+        {user ? "Your personal library syncs across devices." : "Sign in to sync your list, history and preferences across devices."}
       </p>
+      <Link to="/account" onClick={onClose} className="mt-3 flex items-center justify-center rounded-full bg-white px-4 py-2.5 text-[12px] font-bold text-[#15182b] transition hover:bg-white/90">
+        {user ? "Manage account" : "Sign in / Create account"}
+      </Link>
 
       <div className="mt-3 border-t border-white/[0.07] pt-1.5">
         {LINKS.map((l) => (
