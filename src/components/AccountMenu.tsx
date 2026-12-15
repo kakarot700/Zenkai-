@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { BsBookmarkHeartFill, BsClockHistory, BsGear, BsGraphUpArrow } from "react-icons/bs";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import useAuthStore from "@/hooks/useAuthStore";
-import { useCloudSyncStore } from "@/components/CloudSyncBootstrap";
+import { useCloudSyncStore } from "@/hooks/useCloudSyncStore";
 import useFocusTrap from "@/hooks/useFocusTrap";
 import ProfileAvatar from "./ProfileAvatar";
 import PWAInstallButton from "./PWAInstallButton";
