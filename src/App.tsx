@@ -1,6 +1,8 @@
 import { Component, useEffect, useState, type ReactNode } from "react";
 import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import AndroidAppSheet from "@/components/AndroidAppSheet";
+import AuthBootstrap from "@/components/AuthBootstrap";
+import CloudSyncBootstrap from "@/components/CloudSyncBootstrap";
 import AndroidRuntimeBridge from "@/components/AndroidRuntimeBridge";
 import BackToTop from "@/components/BackToTop";
 import BrandIntro from "@/components/BrandIntro";
@@ -19,6 +21,7 @@ import useApiHealth from "@/server/health";
 import { searchShows } from "@/server/allanime";
 
 import AnimeDetailPage from "@/pages/AnimeDetail";
+import AccountPage from "@/pages/AccountPage";
 import BrowsePage from "@/pages/Browse";
 import HistoryPage from "@/pages/HistoryPage";
 import HomePage from "@/pages/Home";
@@ -95,6 +98,7 @@ const titleFor = (p: string) => {
   if (p.startsWith("/schedule")) return "Schedule — Zenkai";
   if (p.startsWith("/seasons")) return "Seasons — Zenkai";
   if (p.startsWith("/settings")) return "Settings — Zenkai";
+  if (p.startsWith("/account")) return "Account — Zenkai";
   if (p.startsWith("/surprise")) return "Surprise — Zenkai";
   return "Zenkai";
 };
@@ -125,6 +129,7 @@ const AnimatedRoutes = () => {
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/account" element={<AccountPage />} />
         <Route path="/surprise" element={<SurpriseRoute />} />
         <Route path="/anime/:id" element={<AnimeDetailPage />} />
         <Route path="/watch/:id/:ep" element={<WatchAnimePage />} />
@@ -184,6 +189,8 @@ export default function App() {
       </a>
       <ScrollProgressBar />
       <ErrorBoundary>
+        <AuthBootstrap />
+        <CloudSyncBootstrap />
         <HealthBootstrap />
         <NotificationBootstrap />
         <AndroidRuntimeBridge />
