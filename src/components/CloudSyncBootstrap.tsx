@@ -5,7 +5,7 @@ import useUserList from "@/lib/userlist";
 import useGlassPreferences from "@/lib/glassPreferences";
 import usePlayerSettings from "@/lib/playerSettings";
 import useNotifications from "@/lib/notifications";
-import { getWatchHistory } from "@/server/stream";
+import { getWatchHistory, restoreWatchHistory, type WatchProgress } from "@/server/stream";
 import { supabase } from "@/lib/supabaseClient";
 import { mergeCloudSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
 import { create } from "zustand";
@@ -73,6 +73,7 @@ function collectLocalSnapshot(): CloudSnapshot {
 
 function applyCloudSnapshot(snapshot: CloudSnapshot) {
   useCurrentUser.getState().setFavorites(snapshot.profile?.favoriteIds ?? []);
+  restoreWatchHistory((snapshot.watchHistory ?? []) as WatchProgress[]);
   useUserList.setState(snapshot.userlist as Parameters<typeof useUserList.setState>[0]);
   if (snapshot.glass) {
     useGlassPreferences.setState({
