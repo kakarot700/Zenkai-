@@ -455,16 +455,26 @@ export function getWatchHistory(): WatchProgress[] {
     const list: unknown = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(list)) return [];
     const seen = new Set<string>();
-    return list.filter((p): p is WatchProgress => p && typeof p.id === "string" && typeof p.title === "string" &&
-      Number.isFinite(p.ep) && Number.isFinite(p.updatedAt) && (p.lang === "sub" || p.lang === "dub"))
+    return list
+      .filter(
+        (p): p is WatchProgress =>
+          p &&
+          typeof p.id === "string" &&
+          typeof p.title === "string" &&
+          Number.isFinite(p.ep) &&
+          Number.isFinite(p.updatedAt) &&
+          (p.lang === "sub" || p.lang === "dub")
+      )
       .map((p) => ({ ...p, id: canonicalId(p.id) }))
       .filter((p) => {
-        const key = JSON.stringify([p.id, p.ep, p.lang]);
+        const key = `${p.id}:${p.ep}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
-  } catch { return []; }
+  } catch {
+    return [];
+  }
 }
 
 /** Continue Watching is a series-level view, not the source of episode history. */
@@ -477,15 +487,44 @@ export function getWatchProgress(): WatchProgress[] {
   return [...bySeries.values()];
 }
 
-export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void {
+/**
+ * Pure Continue Watching merge:
+ * - Switching servers or toggling SUB <-> DUB on an episode that is already
+ *   recorded preserves the existing Continue Watching entry, timestamp, and
+ *   list order without creating duplicate entries or losing progress.
+ * - Watching a new episode moves the series cleanly to the front.
+ */
+export function mergeWatchProgressList(
+  history: WatchProgress[],
+  item: Omit<WatchProgress, "updatedAt">,
+  now = Date.now()
+): WatchProgress[] {
   const id = canonicalId(item.id);
-  const rest = getWatchHistory().filter((p) => !(p.id === id && p.ep === item.ep && p.lang === item.lang));
-  deviceStorage.setItem(HISTORY_KEY, JSON.stringify([{ ...item, id, updatedAt: Date.now() }, ...rest.slice(0, 499)]));
+  const existingIdx = history.findIndex((p) => p.id === id && p.ep === item.ep);
+  if (existingIdx !== -1) {
+    const existing = history[existingIdx];
+    const updated: WatchProgress = {
+      ...existing,
+      malId: item.malId ?? existing.malId,
+      title: item.title || existing.title,
+      poster: item.poster ?? existing.poster,
+      // Keep original updatedAt & list order so server / SUB<->DUB toggles never disrupt Continue Watching
+      updatedAt: existing.updatedAt,
+    };
+    return history.map((entry, idx) => (idx === existingIdx ? updated : entry));
+  }
+  return [{ ...item, id, updatedAt: now }, ...history.slice(0, 499)];
+}
+
+export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void {
+  const next = mergeWatchProgressList(getWatchHistory(), item, Date.now());
+  deviceStorage.setItem(HISTORY_KEY, JSON.stringify(next));
   notifyWatchHistoryChanged();
 }
 
 /** Replace the local history with a validated cloud snapshot after account sign-in. */
 export function restoreWatchHistory(items: WatchProgress[]): void {
+  const seen = new Set<string>();
   const safe = (Array.isArray(items) ? items : [])
     .filter((item) =>
       item &&
@@ -497,6 +536,12 @@ export function restoreWatchHistory(items: WatchProgress[]): void {
     )
     .map((item) => ({ ...item, id: canonicalId(item.id) }))
     .sort((a, b) => b.updatedAt - a.updatedAt)
+    .filter((item) => {
+      const key = `${item.id}:${item.ep}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
     .slice(0, 500);
   deviceStorage.setItem(HISTORY_KEY, JSON.stringify(safe));
   deviceStorage.removeItem(LEGACY_CW_KEY);

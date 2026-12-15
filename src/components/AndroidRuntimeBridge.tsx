@@ -49,6 +49,31 @@ export default function AndroidRuntimeBridge() {
   const [updating, setUpdating] = useState(false);
   const [progress, setProgress] = useState<AndroidUpdateProgress | null>(null);
 
+  // Purge stale PWA Service Workers inside the native Capacitor Android APK so
+  // fresh APK updates always run the newly bundled web code (never cached old bundles).
+  useEffect(() => {
+    const win = window as unknown as CapacitorBridgeWindow;
+    if (!isCapacitorAndroid(win)) return;
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => undefined);
+    }
+    if (typeof caches !== "undefined") {
+      void caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => /workbox|precache|vite-pwa/i.test(k))
+              .map((k) => caches.delete(k))
+          )
+        )
+        .catch(() => undefined);
+    }
+  }, []);
+
   // Native hardware Back-button handling
   useEffect(() => {
     const win = window as unknown as CapacitorBridgeWindow;

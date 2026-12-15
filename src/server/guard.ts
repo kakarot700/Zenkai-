@@ -31,6 +31,7 @@ export const CAPACITOR_ORIGINS = new Set([
   "https://localhost",
   "http://localhost",
   "capacitor://localhost",
+  "ionic://localhost",
 ]);
 
 /** The origin to send back in `Access-Control-Allow-Origin`. */

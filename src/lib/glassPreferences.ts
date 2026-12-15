@@ -75,6 +75,8 @@ interface GlassPreferences {
   wallpaper: GlassWallpaper;
   /** Whether a user-uploaded custom photo is active as the main wallpaper. */
   customWallpaperActive: boolean;
+  /** Selected custom wallpaper ID (from the up-to-5 photo gallery). */
+  customWallpaperId: string | null;
   /** Friendly name of the uploaded photo. */
   customWallpaperName: string | null;
   /** Dark scrim opacity (0..75%) over custom photo so Liquid Glass text stays crisp. */
@@ -82,16 +84,21 @@ interface GlassPreferences {
   setTint: (tint: number) => void;
   setOptics: (optics: boolean) => void;
   setWallpaper: (wallpaper: GlassWallpaper) => void;
-  setCustomWallpaperActive: (active: boolean, name?: string | null) => void;
+  setCustomWallpaperActive: (
+    active: boolean,
+    name?: string | null,
+    id?: string | null
+  ) => void;
   setCustomWallpaperDim: (dim: number) => void;
   reset: () => void;
 }
 
 export const GLASS_DEFAULTS = {
-  tint: 35,
+  tint: 0,
   optics: true,
-  wallpaper: "tide" as GlassWallpaper,
+  wallpaper: "dusk" as GlassWallpaper,
   customWallpaperActive: false,
+  customWallpaperId: null as string | null,
   customWallpaperName: null as string | null,
   customWallpaperDim: 28,
 };
@@ -108,10 +115,11 @@ const useGlassPreferences = create<GlassPreferences>()(
           wallpaper: isGlassWallpaper(wallpaper) ? wallpaper : GLASS_DEFAULTS.wallpaper,
           customWallpaperActive: false,
         }),
-      setCustomWallpaperActive: (active, name) =>
+      setCustomWallpaperActive: (active, name, id) =>
         set((state) => ({
           customWallpaperActive: active,
           customWallpaperName: name !== undefined ? name : state.customWallpaperName,
+          customWallpaperId: id !== undefined ? id : state.customWallpaperId,
         })),
       setCustomWallpaperDim: (dim) =>
         set({ customWallpaperDim: Math.min(75, Math.max(0, Math.round(dim))) }),
@@ -120,7 +128,22 @@ const useGlassPreferences = create<GlassPreferences>()(
     {
       storage: deviceJSONStorage(),
       name: "otaku-liquid-glass",
-      version: 3,
+      version: 4,
+      migrate: (persistedState: unknown, version: number) => {
+        const value = (persistedState ?? {}) as Partial<GlassPreferences>;
+        if (version < 4) {
+          const wasOldDefaultTint = value.tint === undefined || value.tint === 35;
+          const wasOldDefaultWallpaper =
+            (value.wallpaper === undefined || value.wallpaper === "tide") &&
+            !value.customWallpaperActive;
+          return {
+            ...value,
+            tint: wasOldDefaultTint ? GLASS_DEFAULTS.tint : value.tint,
+            wallpaper: wasOldDefaultWallpaper ? GLASS_DEFAULTS.wallpaper : value.wallpaper,
+          };
+        }
+        return value;
+      },
       // Treat browser storage as untrusted, including data from older experiments.
       merge: (saved, current) => {
         const value = (saved ?? {}) as Partial<GlassPreferences>;
@@ -141,6 +164,10 @@ const useGlassPreferences = create<GlassPreferences>()(
             typeof value.customWallpaperActive === "boolean"
               ? value.customWallpaperActive
               : GLASS_DEFAULTS.customWallpaperActive,
+          customWallpaperId:
+            typeof value.customWallpaperId === "string" && value.customWallpaperId.trim()
+              ? value.customWallpaperId.slice(0, 80)
+              : GLASS_DEFAULTS.customWallpaperId,
           customWallpaperName:
             typeof value.customWallpaperName === "string" && value.customWallpaperName.trim()
               ? value.customWallpaperName.slice(0, 60)

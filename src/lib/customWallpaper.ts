@@ -1,24 +1,52 @@
 // ─────────────────────────────────────────────────────────────
-//  Custom Photo Wallpaper Storage (IndexedDB + localStorage fallback)
+//  Custom Photo Wallpaper Gallery Storage (up to 5 photos)
 //
-//  Lets users pick any photo on their phone (Android WebView) or
-//  desktop browser and use it as the live main-page wallpaper behind
-//  Zenkai's Liquid Glass surfaces. Images are automatically resized
-//  to <= 1920px and JPEG-compressed so decoding stays instant and
-//  scrolling remains 60fps.
+//  Lets users save up to 5 photos from their phone (Android WebView)
+//  or desktop browser and switch between them instantly as the live
+//  main-page wallpaper behind Zenkai's Liquid Glass surfaces.
+//  Images are automatically resized to <= 1920px and JPEG-compressed
+//  so decoding stays instant and scrolling remains 60fps.
 // ─────────────────────────────────────────────────────────────
 
+export const MAX_CUSTOM_WALLPAPERS = 5;
 export const MAX_WALLPAPER_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB input guard
 export const MAX_WALLPAPER_EDGE_PX = 1920;
 
-const DB_NAME = "zenkai-custom-wallpaper-v1";
+const DB_NAME = "zenkai-custom-wallpaper-v2";
 const STORE_NAME = "wallpapers";
-const RECORD_KEY = "main-wallpaper";
-const LS_FALLBACK_KEY = "zenkai.customWallpaperDataUrl";
+const LEGACY_DB_NAME = "zenkai-custom-wallpaper-v1";
+const LEGACY_RECORD_KEY = "main-wallpaper";
+const LS_GALLERY_KEY = "zenkai.customWallpapers.v2";
+const LS_LEGACY_KEY = "zenkai.customWallpaperDataUrl";
 
 const ALLOWED_IMAGE_MIME_RE = /^image\/(jpeg|jpg|png|webp|gif|avif|bmp|heic|heif)$/i;
 
-export function isSupportedWallpaperMime(mime: string | null | undefined, filename = ""): boolean {
+export interface CustomWallpaperItem {
+  id: string;
+  label: string;
+  url: string;
+  createdAt: number;
+  isObjectUrl: boolean;
+}
+
+interface StoredWallpaperRecord {
+  id: string;
+  label: string;
+  blob: Blob;
+  createdAt: number;
+}
+
+interface FallbackWallpaperRecord {
+  id: string;
+  label: string;
+  dataUrl: string;
+  createdAt: number;
+}
+
+export function isSupportedWallpaperMime(
+  mime: string | null | undefined,
+  filename = ""
+): boolean {
   if (mime && ALLOWED_IMAGE_MIME_RE.test(mime.trim())) return true;
   if (!mime && /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i.test(filename.trim())) return true;
   return false;
@@ -53,33 +81,77 @@ export function sanitizeWallpaperLabel(raw: string | null | undefined): string {
   return cleaned || "Custom photo";
 }
 
-type Listener = (url: string | null) => void;
-const listeners = new Set<Listener>();
-let currentUrl: string | null = null;
-let currentIsObjectUrl = false;
-let loadPromise: Promise<string | null> | null = null;
+export function canAddCustomWallpaper(currentCount: number, max = MAX_CUSTOM_WALLPAPERS): boolean {
+  return Number.isFinite(currentCount) && currentCount >= 0 && currentCount < max;
+}
 
-function notify(nextUrl: string | null, isObjectUrl: boolean) {
-  if (currentIsObjectUrl && currentUrl && currentUrl !== nextUrl) {
-    try {
-      URL.revokeObjectURL(currentUrl);
-    } catch {
-      // ignore revoke errors
+export function remainingWallpaperSlots(currentCount: number, max = MAX_CUSTOM_WALLPAPERS): number {
+  if (!Number.isFinite(currentCount) || currentCount <= 0) return max;
+  return Math.max(0, max - Math.floor(currentCount));
+}
+
+export function resolveActiveWallpaper<T extends { id: string }>(
+  items: readonly T[],
+  activeId: string | null | undefined
+): T | null {
+  if (!items.length) return null;
+  if (activeId) {
+    const exact = items.find((item) => item.id === activeId);
+    if (exact) return exact;
+  }
+  return items[0] ?? null;
+}
+
+type GalleryListener = (items: CustomWallpaperItem[]) => void;
+type UrlListener = (url: string | null) => void;
+
+const galleryListeners = new Set<GalleryListener>();
+const urlListeners = new Set<UrlListener>();
+let currentItems: CustomWallpaperItem[] = [];
+let hasLoadedOnce = false;
+let loadPromise: Promise<CustomWallpaperItem[]> | null = null;
+
+function revokeObjectUrls(items: readonly CustomWallpaperItem[], keepUrls: Set<string>) {
+  for (const item of items) {
+    if (item.isObjectUrl && item.url && !keepUrls.has(item.url)) {
+      try {
+        URL.revokeObjectURL(item.url);
+      } catch {
+        // ignore revoke errors
+      }
     }
   }
-  currentUrl = nextUrl;
-  currentIsObjectUrl = isObjectUrl;
-  listeners.forEach((fn) => fn(currentUrl));
 }
 
-export function getCachedCustomWallpaperUrl(): string | null {
-  return currentUrl;
+function notifyAll(nextItems: CustomWallpaperItem[]) {
+  const keepUrls = new Set(nextItems.map((item) => item.url));
+  revokeObjectUrls(currentItems, keepUrls);
+  currentItems = nextItems;
+  hasLoadedOnce = true;
+  galleryListeners.forEach((fn) => fn(currentItems));
+  const primaryUrl = currentItems[0]?.url ?? null;
+  urlListeners.forEach((fn) => fn(primaryUrl));
 }
 
-export function subscribeCustomWallpaper(listener: Listener): () => void {
-  listeners.add(listener);
+export function getCachedCustomWallpapers(): CustomWallpaperItem[] {
+  return currentItems;
+}
+
+export function getCachedCustomWallpaperUrl(activeId?: string | null): string | null {
+  return resolveActiveWallpaper(currentItems, activeId)?.url ?? null;
+}
+
+export function subscribeCustomWallpapers(listener: GalleryListener): () => void {
+  galleryListeners.add(listener);
   return () => {
-    listeners.delete(listener);
+    galleryListeners.delete(listener);
+  };
+}
+
+export function subscribeCustomWallpaper(listener: UrlListener): () => void {
+  urlListeners.add(listener);
+  return () => {
+    urlListeners.delete(listener);
   };
 }
 
@@ -91,7 +163,7 @@ function openWallpaperDb(): Promise<IDBDatabase | null> {
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
+          db.createObjectStore(STORE_NAME, { keyPath: "id" });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -103,16 +175,78 @@ function openWallpaperDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function idbGetBlob(): Promise<Blob | null> {
+async function readLegacyIdbBlob(): Promise<Blob | null> {
+  if (typeof indexedDB === "undefined") return null;
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(LEGACY_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        // Brand-new DB, nothing legacy to migrate
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.close();
+          resolve(null);
+          return;
+        }
+        try {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const getReq = tx.objectStore(STORE_NAME).get(LEGACY_RECORD_KEY);
+          getReq.onsuccess = () => {
+            const val = getReq.result;
+            db.close();
+            resolve(val instanceof Blob && val.size > 0 ? val : null);
+          };
+          getReq.onerror = () => {
+            db.close();
+            resolve(null);
+          };
+        } catch {
+          db.close();
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function clearLegacyIdb(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  try {
+    indexedDB.deleteDatabase(LEGACY_DB_NAME);
+  } catch {
+    // ignore
+  }
+}
+
+async function idbGetAll(): Promise<StoredWallpaperRecord[] | null> {
   const db = await openWallpaperDb();
   if (!db) return null;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(RECORD_KEY);
+      const req = tx.objectStore(STORE_NAME).getAll();
       req.onsuccess = () => {
-        const val = req.result;
-        resolve(val instanceof Blob ? val : null);
+        const raw = Array.isArray(req.result) ? req.result : [];
+        const valid = raw
+          .filter(
+            (r): r is StoredWallpaperRecord =>
+              Boolean(
+                r &&
+                  typeof r.id === "string" &&
+                  typeof r.label === "string" &&
+                  r.blob instanceof Blob &&
+                  r.blob.size > 0
+              )
+          )
+          .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+          .slice(0, MAX_CUSTOM_WALLPAPERS);
+        resolve(valid);
       };
       req.onerror = () => resolve(null);
     } catch {
@@ -121,13 +255,13 @@ async function idbGetBlob(): Promise<Blob | null> {
   });
 }
 
-async function idbPutBlob(blob: Blob): Promise<boolean> {
+async function idbPutRecord(record: StoredWallpaperRecord): Promise<boolean> {
   const db = await openWallpaperDb();
   if (!db) return false;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(blob, RECORD_KEY);
+      tx.objectStore(STORE_NAME).put(record);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
       tx.onabort = () => resolve(false);
@@ -137,13 +271,13 @@ async function idbPutBlob(blob: Blob): Promise<boolean> {
   });
 }
 
-async function idbDeleteBlob(): Promise<void> {
+async function idbDeleteRecord(id: string): Promise<void> {
   const db = await openWallpaperDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).delete(RECORD_KEY);
+      tx.objectStore(STORE_NAME).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -152,52 +286,147 @@ async function idbDeleteBlob(): Promise<void> {
   });
 }
 
-function readLocalFallback(): string | null {
+async function idbClearAll(): Promise<void> {
+  const db = await openWallpaperDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function readLocalFallbackList(): FallbackWallpaperRecord[] {
   try {
-    const val = window.localStorage.getItem(LS_FALLBACK_KEY);
-    return val && val.startsWith("data:image/") ? val : null;
+    const raw = window.localStorage.getItem(LS_GALLERY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(
+            (r): r is FallbackWallpaperRecord =>
+              Boolean(
+                r &&
+                  typeof r.id === "string" &&
+                  typeof r.label === "string" &&
+                  typeof r.dataUrl === "string" &&
+                  r.dataUrl.startsWith("data:image/")
+              )
+          )
+          .slice(0, MAX_CUSTOM_WALLPAPERS);
+      }
+    }
+    const legacy = window.localStorage.getItem(LS_LEGACY_KEY);
+    if (legacy && legacy.startsWith("data:image/")) {
+      return [
+        {
+          id: "legacy-1",
+          label: "Custom photo",
+          dataUrl: legacy,
+          createdAt: Date.now(),
+        },
+      ];
+    }
+    return [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-function writeLocalFallback(dataUrl: string | null): void {
+function writeLocalFallbackList(records: FallbackWallpaperRecord[]): void {
   try {
-    if (!dataUrl) {
-      window.localStorage.removeItem(LS_FALLBACK_KEY);
-    } else if (dataUrl.length <= 2_800_000) {
-      window.localStorage.setItem(LS_FALLBACK_KEY, dataUrl);
+    window.localStorage.removeItem(LS_LEGACY_KEY);
+    if (!records.length) {
+      window.localStorage.removeItem(LS_GALLERY_KEY);
+      return;
+    }
+    const serialized = JSON.stringify(records.slice(0, MAX_CUSTOM_WALLPAPERS));
+    if (serialized.length <= 3_800_000) {
+      window.localStorage.setItem(LS_GALLERY_KEY, serialized);
     }
   } catch {
-    // Quota or private browsing — IndexedDB holds the primary copy
+    // Quota or private browsing — IndexedDB holds the primary gallery
   }
 }
 
-export async function loadCustomWallpaper(): Promise<string | null> {
-  if (currentUrl) return currentUrl;
+function makeWallpaperId(): string {
+  return `wp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export async function loadCustomWallpapers(): Promise<CustomWallpaperItem[]> {
+  if (hasLoadedOnce) return currentItems;
   if (loadPromise) return loadPromise;
 
   loadPromise = (async () => {
     try {
-      const blob = await idbGetBlob();
-      if (blob && blob.size > 0) {
-        const url = URL.createObjectURL(blob);
-        notify(url, true);
-        return url;
+      const idbRecords = await idbGetAll();
+      if (idbRecords && idbRecords.length > 0) {
+        const items: CustomWallpaperItem[] = idbRecords.map((rec) => ({
+          id: rec.id,
+          label: rec.label,
+          url: URL.createObjectURL(rec.blob),
+          createdAt: rec.createdAt,
+          isObjectUrl: true,
+        }));
+        notifyAll(items);
+        return items;
       }
-      const fallback = readLocalFallback();
-      if (fallback) {
-        notify(fallback, false);
-        return fallback;
+
+      // Migrate single v1 IndexedDB photo seamlessly if present
+      const legacyBlob = await readLegacyIdbBlob();
+      if (legacyBlob) {
+        const migrated: StoredWallpaperRecord = {
+          id: "migrated-1",
+          label: "Custom photo",
+          blob: legacyBlob,
+          createdAt: Date.now(),
+        };
+        const saved = await idbPutRecord(migrated);
+        if (saved) {
+          void clearLegacyIdb();
+          const item: CustomWallpaperItem = {
+            id: migrated.id,
+            label: migrated.label,
+            url: URL.createObjectURL(migrated.blob),
+            createdAt: migrated.createdAt,
+            isObjectUrl: true,
+          };
+          notifyAll([item]);
+          return [item];
+        }
       }
-      notify(null, false);
-      return null;
+
+      const fallback = readLocalFallbackList();
+      if (fallback.length > 0) {
+        const items: CustomWallpaperItem[] = fallback.map((rec) => ({
+          id: rec.id,
+          label: rec.label,
+          url: rec.dataUrl,
+          createdAt: rec.createdAt,
+          isObjectUrl: false,
+        }));
+        notifyAll(items);
+        return items;
+      }
+
+      notifyAll([]);
+      return [];
     } finally {
       loadPromise = null;
     }
   })();
 
   return loadPromise;
+}
+
+export async function loadCustomWallpaper(activeId?: string | null): Promise<string | null> {
+  const items = await loadCustomWallpapers();
+  return resolveActiveWallpaper(items, activeId)?.url ?? null;
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -216,7 +445,8 @@ async function optimizeWallpaperFile(file: File): Promise<Blob> {
       const el = new Image();
       el.decoding = "async";
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Couldn't decode that photo. Try a PNG, JPEG, or WebP image."));
+      el.onerror = () =>
+        reject(new Error("Couldn't decode that photo. Try a PNG, JPEG, or WebP image."));
       el.src = objectUrl;
     });
     const { width, height } = computeWallpaperDimensions(
@@ -239,7 +469,7 @@ async function optimizeWallpaperFile(file: File): Promise<Blob> {
   }
 }
 
-export async function saveCustomWallpaperFile(file: File): Promise<{ url: string; label: string }> {
+export async function saveCustomWallpaperFile(file: File): Promise<CustomWallpaperItem> {
   if (!isSupportedWallpaperMime(file.type, file.name)) {
     throw new Error("Please choose a PNG, JPEG, WebP, or GIF photo.");
   }
@@ -250,27 +480,69 @@ export async function saveCustomWallpaperFile(file: File): Promise<{ url: string
     throw new Error("Photo is too large (max 25 MB).");
   }
 
+  const existing = await loadCustomWallpapers();
+  if (!canAddCustomWallpaper(existing.length, MAX_CUSTOM_WALLPAPERS)) {
+    throw new Error(
+      `You can save up to ${MAX_CUSTOM_WALLPAPERS} custom wallpapers. Remove one to add another.`
+    );
+  }
+
   const optimized = await optimizeWallpaperFile(file);
-  const storedInIdb = await idbPutBlob(optimized);
-  let url: string;
+  const id = makeWallpaperId();
+  const label = sanitizeWallpaperLabel(file.name);
+  const createdAt = Date.now();
+
+  const storedInIdb = await idbPutRecord({
+    id,
+    label,
+    blob: optimized,
+    createdAt,
+  });
+
+  let nextItem: CustomWallpaperItem;
   if (storedInIdb) {
-    writeLocalFallback(null);
-    url = URL.createObjectURL(optimized);
-    notify(url, true);
+    nextItem = {
+      id,
+      label,
+      url: URL.createObjectURL(optimized),
+      createdAt,
+      isObjectUrl: true,
+    };
   } else {
     const dataUrl = await blobToDataUrl(optimized);
     if (!dataUrl.startsWith("data:image/")) {
       throw new Error("Could not save photo on this device.");
     }
-    writeLocalFallback(dataUrl);
-    url = dataUrl;
-    notify(url, false);
+    const prevFallback = readLocalFallbackList();
+    writeLocalFallbackList([
+      ...prevFallback,
+      { id, label, dataUrl, createdAt },
+    ]);
+    nextItem = {
+      id,
+      label,
+      url: dataUrl,
+      createdAt,
+      isObjectUrl: false,
+    };
   }
-  return { url, label: sanitizeWallpaperLabel(file.name) };
+
+  notifyAll([...currentItems, nextItem]);
+  return nextItem;
+}
+
+export async function removeCustomWallpaper(id: string): Promise<CustomWallpaperItem[]> {
+  await idbDeleteRecord(id);
+  const fallback = readLocalFallbackList().filter((rec) => rec.id !== id);
+  writeLocalFallbackList(fallback);
+  const next = currentItems.filter((item) => item.id !== id);
+  notifyAll(next);
+  return next;
 }
 
 export async function clearCustomWallpaper(): Promise<void> {
-  await idbDeleteBlob();
-  writeLocalFallback(null);
-  notify(null, false);
+  await idbClearAll();
+  void clearLegacyIdb();
+  writeLocalFallbackList([]);
+  notifyAll([]);
 }

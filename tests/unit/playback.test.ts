@@ -75,7 +75,7 @@ test("legacy resume rows survive; history dedupes per episode, resume per series
   store.set("otaku-cw", JSON.stringify([{ ...a, updatedAt: 1 }, null]));
   saveWatchProgress({ ...a, ep: 2 }); saveWatchProgress({ ...a, ep: 2 });
   saveWatchProgress({ ...a, ep: 2, lang: "dub" });
-  assert.deepEqual(getWatchHistory().map((p) => `${p.lang}:${p.ep}`), ["dub:2", "sub:2", "sub:1"]);
+  assert.deepEqual(getWatchHistory().map((p) => `${p.lang}:${p.ep}`), ["sub:2", "sub:1"]);
   assert.deepEqual(getWatchProgress().map((p) => p.id), ["a"]);
   clearWatchHistory();
   assert.deepEqual(getWatchHistory(), []);

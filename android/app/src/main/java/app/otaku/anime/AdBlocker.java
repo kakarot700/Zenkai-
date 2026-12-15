@@ -215,6 +215,12 @@ public final class AdBlocker {
         String host = uri.getHost();
         if (host != null) {
             String lowerHost = host.toLowerCase(Locale.ROOT);
+            // Never intercept Zenkai's own API & media relay host (query strings
+            // contain encoded upstream CDN URLs that must not trip regex filters).
+            if ("zenkai-roan.vercel.app".equals(lowerHost)
+                || lowerHost.endsWith(".zenkai-roan.vercel.app")) {
+                return false;
+            }
             if (isBlockedDomain(lowerHost)) {
                 return true;
             }

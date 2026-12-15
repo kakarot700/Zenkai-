@@ -47,7 +47,7 @@ import {
   type DirectStreamResult,
 } from "@/lib/directStream";
 import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
-import usePlayerSettings from "@/lib/playerSettings";
+import usePlayerSettings, { episodeResumeKey, getResumeTime } from "@/lib/playerSettings";
 import { usePlaybackSource } from "@/hooks/usePlaybackSource";
 import useUserList from "@/lib/userlist";
 import { stripHtml } from "@/utils/text";
@@ -108,7 +108,9 @@ export default function WatchAnime() {
   const [directOnly, setDirectOnly] = useState<boolean>(getDirectOnlyMode);
   const [allowEmbedOnceKey, setAllowEmbedOnceKey] = useState<string | null>(null);
   const universalOwnPlayer = usePlayerSettings((s) => s.streaming.universalOwnPlayer);
+  const parallelRace = usePlayerSettings((s) => s.streaming.parallelRace);
   const setStreaming = usePlayerSettings((s) => s.setStreaming);
+  const defaultLang = usePlayerSettings((s) => s.playback.defaultLang);
   const upNextSeconds = usePlayerSettings((s) => s.playback.upNextSeconds);
   const prefetchNext = usePlayerSettings((s) => s.playback.prefetchNext);
   const ambientGlow = usePlayerSettings((s) => s.performance.ambientGlow);
@@ -137,6 +139,8 @@ export default function WatchAnime() {
   const liveFrame = useRef<HTMLIFrameElement | null>(null);
   const recorded = useRef<string | null>(null);
   const endedPlayback = useRef<string | null>(null);
+  /** Live playback second for the current (show, episode), preserved across server & SUB<->DUB switches. */
+  const livePlaybackRef = useRef<{ epKey: string; sec: number }>({ epKey: "", sec: 0 });
   /** the source in use last render, so an automatic move can be explained */
   const fromSource = useRef<string | null>(null);
   /** the iframe URL whose document actually loaded */
@@ -214,7 +218,7 @@ export default function WatchAnime() {
 
   const epParam = Number(searchParams.get("ep") ?? epRoute ?? "1");
   const requestedEp = Number.isFinite(epParam) ? epParam : 1;
-  const lang = availableLanguage(show?.episodes, searchParams.get("lang"));
+  const lang = availableLanguage(show?.episodes, searchParams.get("lang") ?? defaultLang);
   useEffect(() => {
     // Eagerly warm hls.js in parallel with show & stream discovery.
     void preloadHlsEngine();
@@ -235,7 +239,13 @@ export default function WatchAnime() {
   const available = availableEpisode(episodeList, requestedEp);
   const ep = available ?? requestedEp;
   const catalogId = show?.canonicalCatalogId ?? show?._id ?? id;
-  const watchedSet = useMemo(() => new Set(watchedMap[`${catalogId}:${lang}`] ?? []), [watchedMap, catalogId, lang]);
+  const currentResumeKey = episodeResumeKey(catalogId, ep);
+  const watchedSet = useMemo(() => {
+    const merged = new Set<number>();
+    for (const num of watchedMap[`${catalogId}:sub`] ?? []) merged.add(num);
+    for (const num of watchedMap[`${catalogId}:dub`] ?? []) merged.add(num);
+    return merged;
+  }, [watchedMap, catalogId]);
   // Canonicalize an unavailable deep link without adding a spurious Back entry.
   useEffect(() => {
     if (available !== null && (available !== epParam || lang !== (searchParams.get("lang") ?? "sub"))) {
@@ -369,7 +379,7 @@ export default function WatchAnime() {
       allowEmbedOnceKey !== episodeDirectKey
   );
 
-  const NATIVE_RACE_DEADLINE = 8_000;
+  const NATIVE_RACE_DEADLINE = androidShield ? 16_000 : 14_000;
   const activeStreamKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -395,6 +405,7 @@ export default function WatchAnime() {
       timeoutMs: NATIVE_RACE_DEADLINE,
       signal: controller.signal,
       bypassCache: directRetry > 0 || failedDirectIds.length > 0,
+      parallelRace,
     })
       .then(({ winner }) => {
         if (!alive) return;
@@ -405,7 +416,16 @@ export default function WatchAnime() {
         }
         loadedUrl.current = attemptKeyRef.current;
         activeStreamKeyRef.current = nativeMetaKey;
-        setNative({ key: nativeMetaKey, stream: winner });
+        const epKey = episodeResumeKey(catalogId, streamEp);
+        const preservedSec =
+          livePlaybackRef.current.epKey === epKey && livePlaybackRef.current.sec > 1
+            ? livePlaybackRef.current.sec
+            : getResumeTime(epKey);
+        setNative({
+          key: nativeMetaKey,
+          stream: winner,
+          resumeAt: preservedSec > 1 ? preservedSec : 0,
+        });
       })
       .catch(() => {
         if (!alive) return;
@@ -421,22 +441,29 @@ export default function WatchAnime() {
     directExhausted,
     nativeMetaKey,
     episodeDirectKey,
+    catalogId,
     ids,
     streamEp,
     lang,
     mode,
     failedDirectIds,
     directRetry,
+    parallelRace,
+    NATIVE_RACE_DEADLINE,
   ]);
 
   const recordPlayback = useCallback(() => {
     if (!show || available === null) return;
-    const key = JSON.stringify([catalogId, lang, available]);
+    // Key by (catalogId, episode) rather than lang so switching server or SUB <-> DUB
+    // never duplicates history or disturbs Continue Watching.
+    const key = `${catalogId}:${available}`;
     if (recorded.current === key) return;
     recorded.current = key;
     saveWatchProgress({ id: catalogId, malId: show.malId, title: show.name, poster: show.thumbnail, ep: available, lang });
-    markWatched(catalogId, lang, available);
-  }, [show, available, catalogId, lang, markWatched]);
+    if (!watchedSet.has(available)) {
+      markWatched(catalogId, lang, available);
+    }
+  }, [show, available, catalogId, lang, markWatched, watchedSet]);
 
   const onNativePlayback = useCallback(() => {
     playedUrl.current = attemptKeyRef.current;
@@ -465,6 +492,10 @@ export default function WatchAnime() {
         recordDirectFailure(failedId);
       }
 
+      if (resumeAtSec && resumeAtSec > 1) {
+        livePlaybackRef.current = { epKey: currentResumeKey, sec: resumeAtSec };
+      }
+
       if (currentStream) {
         const promoted = promoteHotBackup(currentStream, failedDirectIds);
         if (promoted) {
@@ -490,7 +521,7 @@ export default function WatchAnime() {
         setDirectExhaustedKey(episodeDirectKey);
       }
     },
-    [native, failedDirectIds, nativeMetaKey, available, ids, lang, episodeDirectKey, push]
+    [native, failedDirectIds, nativeMetaKey, available, ids, lang, episodeDirectKey, currentResumeKey, push]
   );
 
   const retryDirectStreams = useCallback(() => {
@@ -899,9 +930,9 @@ export default function WatchAnime() {
               tracks={native.stream.tracks}
               intro={native.stream.intro}
               outro={native.stream.outro}
-              preferRelay={native.stream.method === "api"}
+              preferRelay={androidShield || native.stream.method === "api"}
               lang={lang}
-              episodeKey={`${catalogId}:${ep}:${lang}`}
+              episodeKey={currentResumeKey}
               sourceId={native.stream.sourceId}
               sourceLabel={native.stream.label}
               backupCount={native.stream.backups?.length ?? 0}
@@ -923,6 +954,11 @@ export default function WatchAnime() {
               poster={show?.thumbnail ?? null}
               banner={show?.banner ?? null}
               onPlayback={onNativePlayback}
+              onProgress={(sec) => {
+                if (sec > 1) {
+                  livePlaybackRef.current = { epKey: currentResumeKey, sec };
+                }
+              }}
               onEnded={onNativeEnded}
               onFatal={onNativeFatal}
             />

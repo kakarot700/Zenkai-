@@ -212,6 +212,13 @@ export function disguisedMediaType(body: ArrayBuffer): "video/mp2t" | "video/mp4
   if (bytes.byteLength >= 376 && bytes[0] === 0x47 && bytes[188] === 0x47) {
     return "video/mp2t";
   }
+  // Some CDNs prepend a small fake PNG/JPG header before MPEG-TS packets.
+  const scanLimit = Math.min(1024, bytes.byteLength - 377);
+  for (let offset = 1; offset <= scanLimit; offset += 1) {
+    if (bytes[offset] === 0x47 && bytes[offset + 188] === 0x47 && bytes[offset + 376] === 0x47) {
+      return "video/mp2t";
+    }
+  }
   if (bytes.byteLength >= 12) {
     const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
     if (box === "ftyp" || box === "styp" || box === "moof" || box === "sidx" || box === "moov") {

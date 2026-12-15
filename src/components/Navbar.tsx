@@ -156,7 +156,7 @@ export default function Navbar() {
             </span>
           </Link>
 
-          <div className="liquid-navigation hidden md:block">
+          <div data-tour="nav-sections" className="liquid-navigation hidden md:block">
             <Segmented
               label="Main sections"
               segments={SECTION_TABS}
@@ -189,6 +189,7 @@ export default function Navbar() {
               />
               <button
                 type="button"
+                data-tour="nav-appearance"
                 onClick={(event) => togglePopover("appearance", event.currentTarget)}
                 aria-label="Liquid Glass appearance"
                 aria-expanded={popover === "appearance"}
@@ -226,6 +227,7 @@ export default function Navbar() {
               </button>
               <button
                 type="button"
+                data-tour="nav-profile"
                 onClick={(event) => togglePopover("profile", event.currentTarget)}
                 aria-label="Local profile"
                 aria-expanded={popover === "profile"}
@@ -252,7 +254,7 @@ export default function Navbar() {
         aria-label="Mobile navigation"
         className="mobile-dock-safe-area fixed inset-x-0 bottom-0 z-40 flex justify-center md:hidden"
       >
-        <div className="glass liquid-mobile-dock">
+        <div data-tour="mobile-dock" className="glass liquid-mobile-dock">
           <span
             className="liquid-selection"
             aria-hidden="true"

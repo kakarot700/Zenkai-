@@ -1,11 +1,8 @@
 import { useState } from "react";
-import useGlassPreferences, { type GlassWallpaper } from "@/lib/glassPreferences";
-import { getBrandLogoEdition } from "@/lib/brandLogos";
+import { BRAND_LOGO } from "@/lib/brandLogos";
 
 interface LogoProps {
   className?: string;
-  /** Override the active wallpaper edition (used in wallpaper swatches and showcases). */
-  wallpaperOverride?: GlassWallpaper;
   /** Frameless transparent presentation without squircle tile border. */
   bare?: boolean;
   /** Play intensified optical sheen sweep. */
@@ -13,40 +10,28 @@ interface LogoProps {
 }
 
 /**
- * Zenkai (全開) Adaptive 3D Sculpted Z Brand Mark.
- *
- * Automatically adapts its bespoke studio 3D material finish to match the active
- * wallpaper — Liquid Chrome (Obsidian), Frosted Pearl (Harmony), Dichroic Prism,
- * Abyssal Sea-Glass (Tide), Amethyst Metal (Dusk), and Rose Quartz (Sakura).
+ * Zenkai (全開) Unified 3D Liquid-Chrome Obsidian Z Brand Mark.
  */
 export default function Logo({
   className = "h-9 w-9",
-  wallpaperOverride,
   bare = false,
   animateDraw = false,
 }: LogoProps) {
-  const activeWallpaper = useGlassPreferences((s) => s.wallpaper);
-  const wallpaper = wallpaperOverride ?? activeWallpaper;
-  const edition = getBrandLogoEdition(wallpaper);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const broken = failedSrc === edition.image;
+  const [failed, setFailed] = useState(false);
 
   return (
     <span
       role="img"
-      aria-label={`Zenkai (${edition.editionName})`}
-      className={`zenkai-logo relative inline-flex shrink-0 items-center justify-center overflow-hidden select-none ${
+      aria-label="Zenkai"
+      className={`zenkai-logo relative inline-flex shrink-0 items-center justify-center overflow-hidden bg-black select-none ${
         bare
           ? "rounded-[24%]"
-          : "rounded-[26%] shadow-[0_6px_18px_-6px_rgba(0,0,0,0.68),inset_0_0_0_1px_rgba(255,255,255,0.26)]"
+          : "rounded-[26%] shadow-[0_6px_18px_-6px_rgba(0,0,0,0.78),inset_0_0_0_1px_rgba(255,255,255,0.22)]"
       } ${animateDraw ? "zenkai-logo--draw" : ""} ${className}`}
-      style={{
-        backgroundColor: edition.themeColor,
-      }}
     >
-      {broken ? (
+      {failed ? (
         <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
-          <rect width="64" height="64" fill={edition.themeColor} />
+          <rect width="64" height="64" fill="#000000" />
           <path
             d="M16 17H48L24.5 47H48"
             fill="none"
@@ -58,18 +43,17 @@ export default function Logo({
         </svg>
       ) : (
         <img
-          key={edition.id}
-          src={edition.image}
+          src={BRAND_LOGO.image}
           alt=""
           aria-hidden="true"
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setFailedSrc(edition.image)}
-          className="h-full w-full scale-[1.06] object-cover transition-transform duration-300"
+          onError={() => setFailed(true)}
+          className="h-full w-full scale-[1.08] object-cover transition-transform duration-300"
         />
       )}
 
-      {/* Subtle optical specular sheen sweep across the 3D surface */}
+      {/* Subtle optical specular sheen sweep across the 3D chrome surface */}
       <span
         aria-hidden="true"
         className="zenkai-logo__sheen-layer pointer-events-none absolute inset-0"

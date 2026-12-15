@@ -4,14 +4,17 @@ import { resolve } from "node:path";
 import test from "node:test";
 import {
   ANDROID_APK_COMMANDS,
+  APK_DOWNLOADED_KEY,
   INSTALL_BANNER_COOLDOWN_MS,
   INSTALL_BANNER_DISMISS_KEY,
   detectPlatform,
   getInstallActionMode,
   isCapacitorAndroid,
   isStandaloneDisplayMode,
+  readApkDownloaded,
   readDismissedTimestamp,
   shouldShowInstallBanner,
+  writeApkDownloaded,
   writeDismissedTimestamp,
 } from "../../src/lib/pwa";
 
@@ -146,6 +149,11 @@ test("dismissal storage helpers round-trip timestamps safely", () => {
   writeDismissedTimestamp(1234567890, storage);
   assert.equal(map.get(INSTALL_BANNER_DISMISS_KEY), "1234567890");
   assert.equal(readDismissedTimestamp(storage), 1234567890);
+
+  assert.equal(readApkDownloaded(storage), false);
+  writeApkDownloaded(1760000000000, storage);
+  assert.equal(map.get(APK_DOWNLOADED_KEY), "1760000000000");
+  assert.equal(readApkDownloaded(storage), true);
 });
 
 test("Web App Manifest meets Android PWA installability and shortcut standards", () => {

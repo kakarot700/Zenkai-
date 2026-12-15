@@ -5,8 +5,10 @@ import {
   getInstallActionMode,
   isCapacitorAndroid,
   isStandaloneDisplayMode,
+  readApkDownloaded,
   readDismissedTimestamp,
   shouldShowInstallBanner,
+  writeApkDownloaded,
   writeDismissedTimestamp,
   type InstallActionMode,
   type PlatformKind,
@@ -20,25 +22,30 @@ export interface BeforeInstallPromptEvent extends Event {
 
 interface AndroidAppSheetState {
   open: boolean;
-  tab: "install" | "apk";
   deferredPrompt: BeforeInstallPromptEvent | null;
   isInstalled: boolean;
+  hasDownloadedApk: boolean;
   dismissedAt: number | null;
-  openSheet: (tab?: "install" | "apk") => void;
+  openSheet: () => void;
   closeSheet: () => void;
-  setTab: (tab: "install" | "apk") => void;
   setDeferredPrompt: (event: BeforeInstallPromptEvent | null) => void;
   setIsInstalled: (installed: boolean) => void;
+  markApkDownloaded: () => void;
   dismissBanner: () => void;
 }
 
-const initialRuntime = (): { installed: boolean; dismissedAt: number | null } => {
+const initialRuntime = (): {
+  installed: boolean;
+  dismissedAt: number | null;
+  hasDownloadedApk: boolean;
+} => {
   if (typeof window === "undefined") {
-    return { installed: false, dismissedAt: null };
+    return { installed: false, dismissedAt: null, hasDownloadedApk: false };
   }
   return {
     installed: isStandaloneDisplayMode(window as unknown as RuntimeWindowLike),
     dismissedAt: readDismissedTimestamp(window.localStorage),
+    hasDownloadedApk: readApkDownloaded(window.localStorage),
   };
 };
 
@@ -46,15 +53,22 @@ const boot = initialRuntime();
 
 export const useAndroidAppStore = create<AndroidAppSheetState>((set) => ({
   open: false,
-  tab: "install",
   deferredPrompt: null,
   isInstalled: boot.installed,
+  hasDownloadedApk: boot.hasDownloadedApk,
   dismissedAt: boot.dismissedAt,
-  openSheet: (tab = "install") => set({ open: true, tab }),
+  openSheet: () => set({ open: true }),
   closeSheet: () => set({ open: false }),
-  setTab: (tab) => set({ tab }),
   setDeferredPrompt: (deferredPrompt) => set({ deferredPrompt }),
   setIsInstalled: (isInstalled) => set({ isInstalled }),
+  markApkDownloaded: () => {
+    const now = Date.now();
+    if (typeof window !== "undefined") {
+      writeApkDownloaded(now, window.localStorage);
+      writeDismissedTimestamp(now, window.localStorage);
+    }
+    set({ hasDownloadedApk: true, dismissedAt: now });
+  },
   dismissBanner: () => {
     const now = Date.now();
     if (typeof window !== "undefined") {
@@ -106,6 +120,7 @@ export function usePWAInstallLifecycle(): void {
 export function usePWAInstall(): {
   isInstallable: boolean;
   isInstalled: boolean;
+  hasDownloadedApk: boolean;
   isCapacitor: boolean;
   platform: PlatformKind;
   isIOS: boolean;
@@ -113,14 +128,17 @@ export function usePWAInstall(): {
   actionMode: InstallActionMode;
   showBanner: boolean;
   install: () => Promise<boolean>;
+  markApkDownloaded: () => void;
   dismissBanner: () => void;
-  openSheet: (tab?: "install" | "apk") => void;
+  openSheet: () => void;
 } {
   const deferredPrompt = useAndroidAppStore((s) => s.deferredPrompt);
   const isInstalled = useAndroidAppStore((s) => s.isInstalled);
+  const hasDownloadedApk = useAndroidAppStore((s) => s.hasDownloadedApk);
   const dismissedAt = useAndroidAppStore((s) => s.dismissedAt);
   const setDeferredPrompt = useAndroidAppStore((s) => s.setDeferredPrompt);
   const setIsInstalled = useAndroidAppStore((s) => s.setIsInstalled);
+  const markApkDownloaded = useAndroidAppStore((s) => s.markApkDownloaded);
   const dismissBanner = useAndroidAppStore((s) => s.dismissBanner);
   const openSheet = useAndroidAppStore((s) => s.openSheet);
 
@@ -142,10 +160,12 @@ export function usePWAInstall(): {
     platform,
   });
 
-  const showBanner = shouldShowInstallBanner({
-    mode: actionMode,
-    dismissedAt,
-  });
+  const showBanner =
+    !hasDownloadedApk &&
+    shouldShowInstallBanner({
+      mode: actionMode,
+      dismissedAt,
+    });
 
   const install = useCallback(async () => {
     if (!deferredPrompt) return false;
@@ -162,6 +182,7 @@ export function usePWAInstall(): {
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
+    hasDownloadedApk,
     isCapacitor,
     platform,
     isIOS: platform === "ios",
@@ -169,6 +190,7 @@ export function usePWAInstall(): {
     actionMode,
     showBanner,
     install,
+    markApkDownloaded,
     dismissBanner,
     openSheet,
   };

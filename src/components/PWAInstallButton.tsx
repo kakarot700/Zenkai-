@@ -17,7 +17,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = "toolbar",
   className,
 }) => {
-  const { isCapacitor, isIOS, openSheet } = usePWAInstall();
+  const { isCapacitor, isIOS, isInstalled, hasDownloadedApk, openSheet } = usePWAInstall();
 
   if (isCapacitor) return null;
 
@@ -25,7 +25,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     return (
       <button
         type="button"
-        onClick={() => openSheet("install")}
+        onClick={() => openSheet()}
         className={cn(
           "flex w-full items-center justify-between gap-2.5 rounded-xl px-2 py-2 text-left text-[13px] font-medium text-[var(--ink)] transition hover:bg-white/[0.05]",
           className
@@ -48,7 +48,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     return (
       <button
         type="button"
-        onClick={() => openSheet("install")}
+        onClick={() => openSheet()}
         className={cn(
           "glass press inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-white/85 transition hover:bg-white/20 hover:text-white",
           className
@@ -61,20 +61,24 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   }
 
   const label = isIOS ? "Install on iOS" : "Download Android APK";
+  const showDot = !hasDownloadedApk && !isInstalled;
 
   return (
     <button
       type="button"
-      onClick={() => openSheet("install")}
+      onClick={() => openSheet()}
       aria-label={label}
       title={label}
       className={cn("liquid-toolbar__button relative", className)}
     >
       <BsPhone size={15} />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-      />
+      {showDot && (
+        <span
+          aria-hidden="true"
+          data-testid="android-apk-dot"
+          className="pointer-events-none absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+        />
+      )}
     </button>
   );
 };
@@ -84,7 +88,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
  * (or iOS install guide) sitting cleanly above the floating mobile dock.
  */
 export const AndroidInstallBanner: React.FC = () => {
-  const { isCapacitor, isIOS, showBanner, dismissBanner, openSheet } = usePWAInstall();
+  const { isCapacitor, isIOS, showBanner, dismissBanner, markApkDownloaded, openSheet } =
+    usePWAInstall();
 
   if (isCapacitor || !showBanner) return null;
 
@@ -110,7 +115,7 @@ export const AndroidInstallBanner: React.FC = () => {
         {isIOS ? (
           <button
             type="button"
-            onClick={() => openSheet("install")}
+            onClick={() => openSheet()}
             className="press glass liquid-primary shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/20"
           >
             How
@@ -119,6 +124,7 @@ export const AndroidInstallBanner: React.FC = () => {
           <a
             href="/api/android-release?download=1"
             download="zenkai-latest.apk"
+            onClick={() => markApkDownloaded()}
             className="press glass liquid-primary inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/20"
           >
             <BsDownload size={12} />

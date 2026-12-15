@@ -53,6 +53,7 @@ import {
 } from "@/server/schedule";
 import { getWatchProgress, type StreamLang } from "@/server/stream";
 import { prefetchDirectStream } from "@/lib/directStream";
+import usePlayerSettings from "@/lib/playerSettings";
 import { preloadHlsEngine } from "@/components/NativePlayer";
 
 const SEASON_NAMES_BY_INDEX: Record<number, "WINTER" | "SPRING" | "SUMMER" | "FALL"> = {
@@ -69,7 +70,8 @@ export default function AnimeDetail() {
   const [dossier, setDossier] = useState<AniListDossier | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [tab, setTab] = useState<StreamLang>("sub");
+  const defaultLang = usePlayerSettings((s) => s.playback.defaultLang);
+  const [tab, setTab] = useState<StreamLang>(defaultLang);
   const [showAllSynopsis, setShowAllSynopsis] = useState(false);
   const [related, setRelated] = useState<RelatedShow[]>([]);
   const [similar, setSimilar] = useState<ShowSummary[]>([]);
@@ -98,7 +100,15 @@ export default function AnimeDetail() {
       .then((s) => {
         if (!alive) return;
         setShow(s);
-        setTab(s.episodes.sub.length > 0 ? "sub" : s.episodes.dub.length > 0 ? "dub" : "sub");
+        const preferred = defaultLang === "dub" ? "dub" : "sub";
+        const fallback = preferred === "dub" ? "sub" : "dub";
+        setTab(
+          s.episodes[preferred].length > 0
+            ? preferred
+            : s.episodes[fallback].length > 0
+              ? fallback
+              : preferred
+        );
 
         getRelatedShows(id)
           .then((r) => alive && setRelated(r))
@@ -186,10 +196,12 @@ export default function AnimeDetail() {
 
   const watchKeyId = show?.canonicalCatalogId ?? id;
 
-  const watchedSet = useMemo(
-    () => new Set(watchedMap[`${watchKeyId}:${tab}`] ?? watchedMap[`${id}:${tab}`] ?? []),
-    [watchedMap, watchKeyId, id, tab]
-  );
+  const watchedSet = useMemo(() => {
+    const merged = new Set<number>();
+    for (const num of watchedMap[`${watchKeyId}:sub`] ?? watchedMap[`${id}:sub`] ?? []) merged.add(num);
+    for (const num of watchedMap[`${watchKeyId}:dub`] ?? watchedMap[`${id}:dub`] ?? []) merged.add(num);
+    return merged;
+  }, [watchedMap, watchKeyId, id]);
 
   const ranges = useMemo(() => {
     if (episodeList.length <= 100) return [];

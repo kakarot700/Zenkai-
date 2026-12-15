@@ -5,9 +5,11 @@ import { getBackdropCover } from "@/server/anilist";
 import { getMovie } from "@/lib/movies";
 import useGlassPreferences from "@/lib/glassPreferences";
 import {
-  getCachedCustomWallpaperUrl,
-  loadCustomWallpaper,
-  subscribeCustomWallpaper,
+  getCachedCustomWallpapers,
+  loadCustomWallpapers,
+  resolveActiveWallpaper,
+  subscribeCustomWallpapers,
+  type CustomWallpaperItem,
 } from "@/lib/customWallpaper";
 
 type ArtworkSource = "poster" | "banner" | "cover";
@@ -53,18 +55,22 @@ export default function SceneBackdrop() {
   const [scene, setScene] = useState<Scene | null>(null);
 
   const customWallpaperActive = useGlassPreferences((s) => s.customWallpaperActive);
+  const customWallpaperId = useGlassPreferences((s) => s.customWallpaperId);
   const customWallpaperDim = useGlassPreferences((s) => s.customWallpaperDim);
-  const [customPhotoUrl, setCustomPhotoUrl] = useState<string | null>(getCachedCustomWallpaperUrl);
+  const [customWallpapers, setCustomWallpapers] = useState<CustomWallpaperItem[]>(
+    getCachedCustomWallpapers
+  );
 
   useEffect(() => {
-    const unsub = subscribeCustomWallpaper((url) => setCustomPhotoUrl(url));
-    if (customWallpaperActive && !getCachedCustomWallpaperUrl()) {
-      void loadCustomWallpaper().then((url) => {
-        if (url) setCustomPhotoUrl(url);
-      });
+    const unsub = subscribeCustomWallpapers((items) => setCustomWallpapers(items));
+    if (customWallpaperActive && getCachedCustomWallpapers().length === 0) {
+      void loadCustomWallpapers().then((items) => setCustomWallpapers(items));
     }
     return unsub;
   }, [customWallpaperActive]);
+
+  const activeCustomPhoto = resolveActiveWallpaper(customWallpapers, customWallpaperId);
+  const customPhotoUrl = activeCustomPhoto?.url ?? null;
 
   useEffect(() => {
     let alive = true;

@@ -24,3 +24,11 @@ test("isGlassWallpaper rejects unknown or malformed values", () => {
   assert.equal(isGlassWallpaper(42), false);
   assert.equal(isGlassWallpaper(GLASS_DEFAULTS.wallpaper), true);
 });
+
+test("GLASS_DEFAULTS uses Ultra Clear (0% tint) and Dusk wallpaper", () => {
+  assert.equal(GLASS_DEFAULTS.tint, 0);
+  assert.equal(GLASS_DEFAULTS.wallpaper, "dusk");
+  assert.equal(GLASS_DEFAULTS.optics, true);
+  assert.equal(GLASS_DEFAULTS.customWallpaperActive, false);
+  assert.equal(GLASS_DEFAULTS.customWallpaperId, null);
+});

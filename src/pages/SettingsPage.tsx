@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   BsArrowCounterclockwise,
   BsArrowRepeat,
   BsBadgeCcFill,
+  BsBellFill,
+  BsCheck2,
   BsCheckCircleFill,
   BsCloudArrowDown,
   BsCloudDownload,
+  BsCompass,
   BsDatabase,
   BsDownload,
   BsDropletHalf,
@@ -18,22 +21,37 @@ import {
   BsSliders,
   BsTrash,
   BsUpload,
+  BsX,
 } from "react-icons/bs";
 import PageShell from "@/components/PageShell";
 import BrandIntro from "@/components/BrandIntro";
-import Logo from "@/components/Logo";
+import { useSpotlightTourStore } from "@/components/SpotlightTour";
+import { resetAllOnboardingFlags } from "@/lib/onboardingLogic";
 import { Card, GhostPill, IconBadge, LightSegmented } from "@/components/ui";
 import useGlassPreferences, {
   WALLPAPER_OPTIONS,
   isGlassWallpaper,
 } from "@/lib/glassPreferences";
 import {
+  MAX_CUSTOM_WALLPAPERS,
+  canAddCustomWallpaper,
   clearCustomWallpaper,
-  getCachedCustomWallpaperUrl,
-  loadCustomWallpaper,
+  getCachedCustomWallpapers,
+  loadCustomWallpapers,
+  remainingWallpaperSlots,
+  removeCustomWallpaper,
+  resolveActiveWallpaper,
   saveCustomWallpaperFile,
-  subscribeCustomWallpaper,
+  subscribeCustomWallpapers,
+  type CustomWallpaperItem,
 } from "@/lib/customWallpaper";
+import useNotifications, {
+  getBrowserNotificationPermission,
+  refreshNotificationPermission,
+  requestBrowserNotificationPermission,
+  sendTestNotification,
+  type BrowserPermissionState,
+} from "@/lib/notifications";
 import usePlayerSettings, {
   SUBTITLE_COLORS,
   SUBTITLE_PRESETS,
@@ -77,7 +95,9 @@ const SAMPLE_LINES = [
 
 export default function SettingsPage() {
   const location = useLocation();
+  const navigate = useNavigate();
   const push = useToasts((s) => s.push);
+  const requestReplayTour = useSpotlightTourStore((s) => s.requestReplay);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const subtitles = usePlayerSettings((s) => s.subtitles);
@@ -99,6 +119,7 @@ export default function SettingsPage() {
     optics,
     wallpaper,
     customWallpaperActive,
+    customWallpaperId,
     customWallpaperName,
     customWallpaperDim,
     setTint,
@@ -109,8 +130,17 @@ export default function SettingsPage() {
     reset: resetGlass,
   } = useGlassPreferences();
 
+  const autoNotifyWatching = useNotifications((s) => s.autoNotifyWatching);
+  const headsUpAlerts = useNotifications((s) => s.headsUpAlerts);
+  const browserAlerts = useNotifications((s) => s.browserAlerts);
+  const setAutoNotifyWatching = useNotifications((s) => s.setAutoNotifyWatching);
+  const setHeadsUpAlerts = useNotifications((s) => s.setHeadsUpAlerts);
+  const setBrowserAlerts = useNotifications((s) => s.setBrowserAlerts);
+  const [notifPerm, setNotifPerm] = useState<BrowserPermissionState>(getBrowserNotificationPermission);
+  const [testingNotif, setTestingNotif] = useState(false);
+
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
-  const [customPhotoUrl, setCustomPhotoUrl] = useState<string | null>(getCachedCustomWallpaperUrl);
+  const [customPhotos, setCustomPhotos] = useState<CustomWallpaperItem[]>(getCachedCustomWallpapers);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [directOnly, setDirectOnly] = useState<boolean>(getDirectOnlyMode);
@@ -121,24 +151,54 @@ export default function SettingsPage() {
     isCapacitorAndroid(window as unknown as RuntimeWindowLike);
 
   useEffect(() => {
-    const unsub = subscribeCustomWallpaper((url) => setCustomPhotoUrl(url));
-    if (!getCachedCustomWallpaperUrl()) {
-      void loadCustomWallpaper().then((url) => {
-        if (url) setCustomPhotoUrl(url);
+    void refreshNotificationPermission().then((p) => setNotifPerm(p));
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeCustomWallpapers((items) => setCustomPhotos(items));
+    if (getCachedCustomWallpapers().length === 0) {
+      void loadCustomWallpapers().then((items) => {
+        if (items.length > 0) setCustomPhotos(items);
       });
     }
     return unsub;
   }, []);
 
+  const activeCustomPhoto = resolveActiveWallpaper(customPhotos, customWallpaperId);
+
   const handleCustomPhotoChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const selectedFiles = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!file) return;
+    if (selectedFiles.length === 0) return;
+
+    const slotsLeft = remainingWallpaperSlots(customPhotos.length);
+    if (slotsLeft <= 0) {
+      push(`Maximum of ${MAX_CUSTOM_WALLPAPERS} custom photos reached`, "info", {
+        detail: "Remove one photo before adding another.",
+      });
+      return;
+    }
+
+    const batch = selectedFiles.slice(0, slotsLeft);
     setUploadingPhoto(true);
     try {
-      const saved = await saveCustomWallpaperFile(file);
-      setCustomWallpaperActive(true, saved.label);
-      push("Main page wallpaper updated", "success", { detail: saved.label });
+      let lastSaved: CustomWallpaperItem | null = null;
+      for (const file of batch) {
+        lastSaved = await saveCustomWallpaperFile(file);
+      }
+      if (lastSaved) {
+        setCustomWallpaperActive(true, lastSaved.label, lastSaved.id);
+        push(
+          batch.length > 1
+            ? `${batch.length} custom wallpapers added`
+            : "Main page wallpaper updated",
+          "success",
+          { detail: lastSaved.label }
+        );
+      }
+      if (selectedFiles.length > batch.length) {
+        push(`Saved up to the ${MAX_CUSTOM_WALLPAPERS}-photo limit`, "info");
+      }
     } catch (err) {
       push("Couldn't set wallpaper", "error", {
         detail: err instanceof Error ? err.message : "Try another image.",
@@ -148,10 +208,62 @@ export default function SettingsPage() {
     }
   };
 
-  const handleRemoveCustomPhoto = async () => {
+  const handleDeleteSinglePhoto = async (item: CustomWallpaperItem) => {
+    const remaining = await removeCustomWallpaper(item.id);
+    if (remaining.length === 0) {
+      setCustomWallpaperActive(false, null, null);
+    } else if (customWallpaperActive && customWallpaperId === item.id) {
+      setCustomWallpaperActive(true, remaining[0].label, remaining[0].id);
+    }
+    push("Photo removed", "info", { detail: item.label });
+  };
+
+  const handleRemoveAllCustomPhotos = async () => {
     await clearCustomWallpaper();
-    setCustomWallpaperActive(false, null);
-    push("Custom wallpaper removed", "info");
+    setCustomWallpaperActive(false, null, null);
+    push("Custom wallpapers removed", "info");
+  };
+
+  const handleToggleBrowserAlerts = async (next: boolean) => {
+    if (!next) {
+      setBrowserAlerts(false);
+      return;
+    }
+    let perm = await refreshNotificationPermission();
+    if (perm === "default") {
+      perm = await requestBrowserNotificationPermission();
+    }
+    setNotifPerm(perm);
+    if (perm === "granted") {
+      setBrowserAlerts(true);
+      push("System episode alerts enabled", "success");
+    } else {
+      setBrowserAlerts(false);
+      push("Notifications blocked or unavailable", "error", {
+        detail:
+          perm === "denied"
+            ? "Enable notifications for Zenkai in your browser or device settings."
+            : "This browser doesn't expose system push alerts.",
+      });
+    }
+  };
+
+  const handleTestNotification = async () => {
+    setTestingNotif(true);
+    try {
+      const result = await sendTestNotification();
+      setNotifPerm(result.permission);
+      if (result.ok) {
+        setBrowserAlerts(true);
+        push("Test notification sent", "success", {
+          detail: "Episode alerts are active on this device.",
+        });
+      } else {
+        push("Couldn't send test alert", "error", { detail: result.reason });
+      }
+    } finally {
+      setTestingNotif(false);
+    }
   };
 
   useEffect(() => {
@@ -218,13 +330,17 @@ export default function SettingsPage() {
     }
   };
 
-  const handleResetAll = () => {
+  const handleResetAll = async () => {
     resetPlayerSettings();
+    await clearCustomWallpaper();
     resetGlass();
     setDirectOnly(true);
     saveDirectOnlyMode(true);
     setAutoNext(true);
     saveAutoNext(true);
+    setAutoNotifyWatching(true);
+    setHeadsUpAlerts(true);
+    setBrowserAlerts(false);
     push("All settings restored to defaults", "info");
   };
 
@@ -236,9 +352,9 @@ export default function SettingsPage() {
     <PageShell
       eyebrow="Preferences"
       title="Settings"
-      subtitle="Customize subtitles, Zenkai's own player, streaming speed, downloads, and Liquid Glass visuals. Everything is saved on this device."
+      subtitle="Customize subtitles, Zenkai's own player, streaming speed, downloads, notifications, and Liquid Glass visuals. Everything is saved on this device."
       action={
-        <GhostPill onClick={handleResetAll}>
+        <GhostPill onClick={() => void handleResetAll()}>
           <BsArrowCounterclockwise size={12} />
           Reset all
         </GhostPill>
@@ -251,6 +367,7 @@ export default function SettingsPage() {
           { id: "playback", label: "Playback", icon: <BsPlayBtnFill size={12} /> },
           { id: "servers", label: "Servers & Shield", icon: <BsShieldCheck size={12} /> },
           { id: "downloads", label: "Downloads", icon: <BsCloudDownload size={12} /> },
+          { id: "notifications", label: "Notifications", icon: <BsBellFill size={12} /> },
           { id: "appearance", label: "Appearance & Speed", icon: <BsDropletHalf size={12} /> },
           { id: "data", label: "Data & Backup", icon: <BsDatabase size={12} /> },
           ...(inAndroidApp
@@ -579,6 +696,22 @@ export default function SettingsPage() {
                 </div>
               </SettingField>
 
+              <SettingField
+                label="Default audio language"
+                hint="Preferred track when opening a show or episode"
+              >
+                <LightSegmented
+                  label="Default audio language"
+                  className="w-full"
+                  segments={[
+                    { id: "sub" as const, label: "Subtitled (SUB)" },
+                    { id: "dub" as const, label: "English (DUB)" },
+                  ]}
+                  value={playback.defaultLang}
+                  onChange={(defaultLang) => setPlayback({ defaultLang })}
+                />
+              </SettingField>
+
               <SettingField label="Up Next countdown">
                 <div className="flex flex-wrap gap-1.5">
                   {([3, 5, 7, 10] as const).map((sec) => (
@@ -703,15 +836,15 @@ export default function SettingsPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <SettingField
                 label="Download speed engine"
-                hint="Turbo pulls up to 16 segments in parallel for maximum throughput"
+                hint="Turbo pulls up to 32 parallel segments for maximum speed on Android and desktop"
               >
                 <LightSegmented
                   label="Download speed mode"
                   className="w-full"
                   segments={[
-                    { id: "turbo" as DownloadSpeedMode, label: "Turbo (16×)" },
-                    { id: "balanced" as DownloadSpeedMode, label: "Balanced (12×)" },
-                    { id: "saver" as DownloadSpeedMode, label: "Saver (6×)" },
+                    { id: "turbo" as DownloadSpeedMode, label: "Turbo (20–32×)" },
+                    { id: "balanced" as DownloadSpeedMode, label: "Balanced (12–18×)" },
+                    { id: "saver" as DownloadSpeedMode, label: "Saver (6–8×)" },
                   ]}
                   value={downloads.speedMode}
                   onChange={(speedMode) => setDownloads({ speedMode })}
@@ -744,6 +877,56 @@ export default function SettingsPage() {
           </Card>
         </section>
 
+        {/* ── 4B. NOTIFICATIONS & ALERTS ──────────────────────────────────── */}
+        <section id="notifications" className="scroll-mt-24">
+          <Card
+            title="Notifications & Alerts"
+            meta="Episode release reminders and push alerts for your Watching list"
+            badge={
+              <IconBadge tone="accent">
+                <BsBellFill size={14} />
+              </IconBadge>
+            }
+          >
+            <div className="divide-y divide-white/[0.07]">
+              <SwitchRow
+                label="Auto-notify Watching & Plan list"
+                hint="Automatically track airing dates for shows saved to your Watching or Plan lists"
+                checked={autoNotifyWatching}
+                onChange={(val) => setAutoNotifyWatching(val)}
+              />
+              <SwitchRow
+                label="60-minute airing heads-up"
+                hint="Alert you an hour before a tracked episode premieres"
+                checked={headsUpAlerts}
+                onChange={(val) => setHeadsUpAlerts(val)}
+              />
+              <SwitchRow
+                label="System push notifications"
+                hint={
+                  notifPerm === "denied"
+                    ? "Blocked in browser or Android settings — re-enable notifications there to turn this on"
+                    : "Deliver release alerts even while Zenkai is in the background"
+                }
+                checked={browserAlerts && notifPerm === "granted"}
+                onChange={(val) => void handleToggleBrowserAlerts(val)}
+              />
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3.5">
+              <button
+                type="button"
+                disabled={testingNotif}
+                onClick={() => void handleTestNotification()}
+                className="press inline-flex items-center gap-2 rounded-full bg-white/[0.08] px-4 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/14 disabled:opacity-60"
+              >
+                <BsBellFill size={12} className="text-[var(--accent)]" />
+                {testingNotif ? "Sending…" : "Send test notification"}
+              </button>
+            </div>
+          </Card>
+        </section>
+
         {/* ── 5. APPEARANCE & PERFORMANCE ─────────────────────────────────── */}
         <section id="appearance" className="scroll-mt-24">
           <Card
@@ -756,7 +939,10 @@ export default function SettingsPage() {
             }
           >
             <div className="grid gap-4 md:grid-cols-2">
-              <SettingField label="Glass tint" valueLabel={`${tint}%`}>
+              <SettingField
+                label="Glass tint"
+                valueLabel={tint === 0 ? "Ultra clear" : `${tint}%`}
+              >
                 <input
                   type="range"
                   min={0}
@@ -770,8 +956,8 @@ export default function SettingsPage() {
               </SettingField>
 
               <SettingField
-                label="Launch animation"
-                hint="Adaptive 3D optical light-sweep intro matching your active wallpaper and Zenkai emblem"
+                label="Launch animation & walkthrough"
+                hint="Replay the opening studio emblem or step through the full Zenkai feature guide anytime"
               >
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <button
@@ -782,14 +968,26 @@ export default function SettingsPage() {
                     <BsPlayBtnFill size={12} />
                     Replay launch intro
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetAllOnboardingFlags(window.localStorage);
+                      requestReplayTour();
+                      navigate("/");
+                    }}
+                    className="press inline-flex items-center gap-2 rounded-full bg-white/[0.09] px-3.5 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/16"
+                  >
+                    <BsCompass size={12} />
+                    Replay Tutorial
+                  </button>
                 </div>
               </SettingField>
             </div>
 
             <div className="mt-4">
               <SettingField
-                label="Gradient wallpaper & logo edition"
-                hint="Each theme pairs a custom gradient backdrop with its own bespoke 3D Zenkai emblem and favicon"
+                label="Gradient wallpaper"
+                hint="Choose the ambient backdrop behind Liquid Glass"
               >
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
                   {WALLPAPER_OPTIONS.map((option) => {
@@ -807,11 +1005,10 @@ export default function SettingsPage() {
                         }`}
                       >
                         <span
-                          className="relative flex h-14 w-full items-center justify-center overflow-hidden rounded-[10px] ring-1 ring-white/15 transition group-hover:scale-[1.02]"
+                          className="relative block h-14 w-full overflow-hidden rounded-[10px] ring-1 ring-white/15 transition group-hover:scale-[1.02]"
                           style={{ background: option.swatch }}
-                        >
-                          <Logo wallpaperOverride={option.id} className="h-9 w-9 shadow-lg" />
-                        </span>
+                          aria-hidden="true"
+                        />
                         <span className="mt-1.5 block px-1 text-[12px] font-semibold text-[var(--ink)]">
                           {option.label}
                         </span>
@@ -827,65 +1024,112 @@ export default function SettingsPage() {
 
             <div className="mt-4">
               <SettingField
-                label="Custom photo wallpaper"
-                hint="Upload any photo from your phone or computer to use as the live main-page background behind Liquid Glass"
+                label="Custom photo wallpapers"
+                valueLabel={`${customPhotos.length} / ${MAX_CUSTOM_WALLPAPERS} saved`}
+                hint={`Save up to ${MAX_CUSTOM_WALLPAPERS} photos from your phone or computer and switch between them anytime behind Liquid Glass`}
               >
-                <div className="flex flex-wrap items-center gap-3">
-                  {customPhotoUrl && (
+                {customPhotos.length > 0 && (
+                  <div className="mb-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+                    {customPhotos.map((item) => {
+                      const isSelected = customWallpaperActive && activeCustomPhoto?.id === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`group relative overflow-hidden rounded-[12px] ring-2 transition ${
+                            isSelected
+                              ? "ring-[#7eb8ff]"
+                              : "ring-white/15 hover:ring-white/35"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setCustomWallpaperActive(true, item.label, item.id)}
+                            aria-pressed={isSelected}
+                            aria-label={`Use wallpaper ${item.label}`}
+                            className="block h-20 w-full overflow-hidden text-left"
+                          >
+                            <img
+                              src={item.url}
+                              alt={item.label}
+                              className="h-full w-full object-cover transition group-hover:scale-[1.04]"
+                            />
+                            <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2 pb-1.5 pt-4 text-[10.5px] font-semibold text-white">
+                              {item.label}
+                            </span>
+                            {isSelected && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute left-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#7eb8ff] text-[#08101c] shadow"
+                              >
+                                <BsCheck2 size={13} />
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteSinglePhoto(item)}
+                            aria-label={`Remove ${item.label}`}
+                            className="press absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white/90 transition hover:bg-black hover:text-white"
+                          >
+                            <BsX size={15} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => wallpaperInputRef.current?.click()}
+                    disabled={uploadingPhoto || !canAddCustomWallpaper(customPhotos.length)}
+                    className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-3.5 py-2 text-[12px] font-semibold text-[#0a0b0e] transition hover:brightness-95 disabled:opacity-50"
+                  >
+                    <BsImage size={12} />
+                    {uploadingPhoto
+                      ? "Optimizing…"
+                      : canAddCustomWallpaper(customPhotos.length)
+                        ? customPhotos.length === 0
+                          ? "Upload photos"
+                          : `Add photo (${remainingWallpaperSlots(customPhotos.length)} left)`
+                        : `Limit reached (${MAX_CUSTOM_WALLPAPERS}/${MAX_CUSTOM_WALLPAPERS})`}
+                  </button>
+                  {customPhotos.length > 0 && !customWallpaperActive && activeCustomPhoto && (
                     <button
                       type="button"
-                      onClick={() => setCustomWallpaperActive(true)}
-                      aria-pressed={customWallpaperActive}
-                      className={`relative h-14 w-24 shrink-0 overflow-hidden rounded-[10px] ring-2 transition ${
-                        customWallpaperActive ? "ring-[#7eb8ff]" : "ring-white/15 opacity-80 hover:opacity-100"
-                      }`}
+                      onClick={() =>
+                        setCustomWallpaperActive(true, activeCustomPhoto.label, activeCustomPhoto.id)
+                      }
+                      className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.1] px-3 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/18"
                     >
-                      <img src={customPhotoUrl} alt="Uploaded wallpaper" className="h-full w-full object-cover" />
+                      Apply saved photo
                     </button>
                   )}
-                  <div className="flex flex-wrap items-center gap-2">
+                  {customPhotos.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => wallpaperInputRef.current?.click()}
-                      disabled={uploadingPhoto}
-                      className="press inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-3.5 py-2 text-[12px] font-semibold text-[#0a0b0e] transition hover:brightness-95 disabled:opacity-60"
+                      onClick={() => void handleRemoveAllCustomPhotos()}
+                      className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-2 text-[12px] font-semibold text-[var(--ink-soft)] transition hover:bg-white/14 hover:text-white"
                     >
-                      <BsImage size={12} />
-                      {uploadingPhoto ? "Optimizing…" : customPhotoUrl ? "Change photo" : "Upload photo"}
+                      <BsTrash size={11} />
+                      Remove all
                     </button>
-                    {customPhotoUrl && !customWallpaperActive && (
-                      <button
-                        type="button"
-                        onClick={() => setCustomWallpaperActive(true)}
-                        className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.1] px-3 py-2 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/18"
-                      >
-                        Apply photo
-                      </button>
-                    )}
-                    {customPhotoUrl && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRemoveCustomPhoto()}
-                        className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-2 text-[12px] font-semibold text-[var(--ink-soft)] transition hover:bg-white/14 hover:text-white"
-                      >
-                        <BsTrash size={11} />
-                        Remove
-                      </button>
-                    )}
-                  </div>
+                  )}
                   <input
                     ref={wallpaperInputRef}
                     type="file"
                     accept="image/*"
-                    aria-label="Upload custom wallpaper photo"
+                    multiple
+                    aria-label="Upload custom wallpaper photos"
                     onChange={(e) => void handleCustomPhotoChange(e)}
                     className="hidden"
                   />
                 </div>
-                {customPhotoUrl && customWallpaperActive && (
+                {activeCustomPhoto && customWallpaperActive && (
                   <div className="mt-3 max-w-sm">
                     <div className="flex items-center justify-between text-[11px] text-[var(--ink-soft)]">
-                      <span>{customWallpaperName || "Custom photo"} · Dimming overlay</span>
+                      <span>{customWallpaperName || activeCustomPhoto.label} · Dimming overlay</span>
                       <span className="tnum font-semibold text-[var(--accent)]">{customWallpaperDim}%</span>
                     </div>
                     <input
@@ -917,7 +1161,13 @@ export default function SettingsPage() {
                 label="Ambient Cinema Glow"
                 hint="Softly bathes the area around the player in the anime's atmosphere on desktop"
                 checked={performance.ambientGlow && !performance.liteGlass}
-                onChange={(ambientGlow) => setPerformance({ ambientGlow })}
+                onChange={(ambientGlow) => {
+                  if (ambientGlow && performance.liteGlass) {
+                    setPerformance({ ambientGlow: true, liteGlass: false });
+                  } else {
+                    setPerformance({ ambientGlow });
+                  }
+                }}
               />
               <SwitchRow
                 label="Ultra-Fast Performance Mode (Lite Glass)"
@@ -1226,7 +1476,11 @@ function SwitchRow({
         <span className="block text-[13.5px] font-semibold text-[var(--ink)]">{label}</span>
         <span className="mt-0.5 block text-[11.5px] leading-snug text-[var(--ink-faint)]">{hint}</span>
       </span>
-      <span className="liquid-switch shrink-0 scale-[0.84]" aria-hidden="true">
+      <span
+        data-checked={checked ? "true" : "false"}
+        className="liquid-switch shrink-0 scale-[0.84]"
+        aria-hidden="true"
+      >
         <span className="liquid-switch__thumb" />
       </span>
     </button>

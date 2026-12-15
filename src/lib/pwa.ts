@@ -25,10 +25,13 @@ export interface RuntimeWindowLike {
   Capacitor?: {
     isNativePlatform?: () => boolean;
     getPlatform?: () => string;
+    platform?: string;
+    Plugins?: Record<string, unknown>;
   };
 }
 
 export const INSTALL_BANNER_DISMISS_KEY = "otaku.androidBannerDismissedAt";
+export const APK_DOWNLOADED_KEY = "zenkai.apkDownloadedAt";
 export const INSTALL_BANNER_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const ANDROID_APK_COMMANDS = {
@@ -50,9 +53,22 @@ export function isCapacitorAndroid(win?: RuntimeWindowLike | null): boolean {
   const cap = win?.Capacitor;
   if (!cap) return false;
   try {
-    const native = typeof cap.isNativePlatform === "function" ? cap.isNativePlatform() : false;
-    const platform = typeof cap.getPlatform === "function" ? cap.getPlatform() : "";
-    return Boolean(native && platform === "android");
+    const hasNativeFn = typeof cap.isNativePlatform === "function";
+    const native = hasNativeFn ? cap.isNativePlatform!() : null;
+    if (native === false) return false;
+    const platform =
+      typeof cap.getPlatform === "function"
+        ? cap.getPlatform()
+        : typeof cap.platform === "string"
+          ? cap.platform
+          : "";
+    if (native === true && platform === "android") return true;
+    if (native === null && platform === "android") return true;
+    const plugins = cap.Plugins;
+    if (plugins && (Boolean(plugins.ZenkaiDownloader) || Boolean(plugins.ZenkaiUpdater))) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -114,6 +130,28 @@ export function writeDismissedTimestamp(
 ): void {
   try {
     storage?.setItem(INSTALL_BANNER_DISMISS_KEY, String(timestamp));
+  } catch {
+    // Private browsing or blocked storage
+  }
+}
+
+export function readApkDownloaded(storage?: Pick<Storage, "getItem"> | null): boolean {
+  try {
+    const raw = storage?.getItem(APK_DOWNLOADED_KEY);
+    if (!raw) return false;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function writeApkDownloaded(
+  timestamp = Date.now(),
+  storage?: Pick<Storage, "setItem"> | null
+): void {
+  try {
+    storage?.setItem(APK_DOWNLOADED_KEY, String(timestamp));
   } catch {
     // Private browsing or blocked storage
   }

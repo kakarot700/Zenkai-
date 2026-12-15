@@ -183,7 +183,12 @@ export default function Home() {
   };
 
   const activity = useMemo(() => {
-    const episodes = Object.values(watched).reduce((a, l) => a + l.length, 0);
+    const uniqueEps = new Set<string>();
+    for (const [key, list] of Object.entries(watched)) {
+      const showId = key.replace(/:(sub|dub)$/, "");
+      for (const epNum of list) uniqueEps.add(`${showId}:${epNum}`);
+    }
+    const episodes = uniqueEps.size;
     const titles = Object.keys(entries).filter((k) => entries[k]?.status).length;
     const days = new Set(events.map((ts) => new Date(ts).toDateString())).size;
     return { episodes, titles, days, hours: Math.round((episodes * 24) / 60) };
@@ -239,13 +244,14 @@ export default function Home() {
             <h1 className="mx-auto mt-3 text-white">
               What do you want to watch?
             </h1>
-            <Composer
-              value={query}
-              onChange={setQuery}
-              onSubmit={submit}
-              placeholder="Search anime titles…"
-              className="home-hero__composer"
-            />
+            <div data-tour="home-search" className="home-hero__composer mx-auto w-full rounded-full">
+              <Composer
+                value={query}
+                onChange={setQuery}
+                onSubmit={submit}
+                placeholder="Search anime titles…"
+              />
+            </div>
 
             <div className="home-hero__filters flex flex-wrap justify-center gap-2">
               {quickFilters.map((c) => (

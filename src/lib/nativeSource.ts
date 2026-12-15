@@ -22,7 +22,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { StreamLang } from "@/server/streamTypes.js";
-import { apiUrl } from "./apiOrigin.js";
+import { apiUrl, isCrossOriginApi } from "./apiOrigin.js";
 
 export interface NativeSpec {
   /** provider origin that serves the documented JSON route */
@@ -255,7 +255,10 @@ export async function fetchSource(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal
 ): Promise<SourceResponse> {
-  const response = await fetchImpl(request, { headers: { accept: "application/json" }, signal });
+  const init: RequestInit = isCrossOriginApi()
+    ? { headers: { accept: "application/json" }, signal, credentials: "omit", mode: "cors" }
+    : { headers: { accept: "application/json" }, signal };
+  const response = await fetchImpl(request, init);
   if (!response.ok) return { ok: false, reason: "unavailable" };
   try {
     return parseSourceResponse(await response.json());

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import useGlassPreferences from "@/lib/glassPreferences";
 import usePlayerSettings from "@/lib/playerSettings";
 import { mountLiquidOptics } from "@/lib/liquidOptics";
-import { getBrandLogoEdition } from "@/lib/brandLogos";
+import { BRAND_LOGO } from "@/lib/brandLogos";
 
 /** One shared material system for routes, controls, favicon, and transient UI. */
 export default function LiquidGlassSystem() {
@@ -17,7 +17,6 @@ export default function LiquidGlassSystem() {
     const transparency = window.matchMedia("(prefers-reduced-transparency: reduce)");
     const contrast = window.matchMedia("(prefers-contrast: more)");
     const forcedColors = window.matchMedia("(forced-colors: active)");
-    const edition = getBrandLogoEdition(wallpaper);
 
     const apply = () => {
       const effectiveTint =
@@ -30,7 +29,7 @@ export default function LiquidGlassSystem() {
         "--liquid-fallback-blur",
         liteGlass ? "4px" : `${12 + effectiveTint * 12}px`
       );
-      root.style.setProperty("--brand-dot", edition.wordmarkDot);
+      root.style.setProperty("--brand-dot", BRAND_LOGO.wordmarkDot);
       root.dataset.glassOptics =
         optics && !liteGlass && !transparency.matches && !contrast.matches && !forcedColors.matches
           ? "on"
@@ -39,15 +38,15 @@ export default function LiquidGlassSystem() {
       root.dataset.wallpaper = wallpaper;
       root.dataset.reducedTransparency = String(transparency.matches);
 
-      // Sync browser tab favicon & theme-color dynamically to the active wallpaper edition
+      // Keep the browser tab favicon pinned to Zenkai's unified Obsidian 3D Z logo
       const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-      if (iconLink && iconLink.getAttribute("href") !== edition.favicon) {
-        iconLink.setAttribute("href", edition.favicon);
+      if (iconLink && iconLink.getAttribute("href") !== BRAND_LOGO.favicon) {
+        iconLink.setAttribute("href", BRAND_LOGO.favicon);
         iconLink.setAttribute("type", "image/png");
       }
       const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-      if (themeMeta && themeMeta.getAttribute("content") !== edition.themeColor) {
-        themeMeta.setAttribute("content", edition.themeColor);
+      if (themeMeta && themeMeta.getAttribute("content") !== BRAND_LOGO.themeColor) {
+        themeMeta.setAttribute("content", BRAND_LOGO.themeColor);
       }
     };
     apply();

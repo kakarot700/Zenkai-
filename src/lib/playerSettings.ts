@@ -465,10 +465,29 @@ function readResumeMap(): ResumeMap {
   }
 }
 
+/**
+ * Canonical language-agnostic resume key for an episode so switching between
+ * servers or SUB <-> DUB continues from the exact same timestamp.
+ */
+export function episodeResumeKey(catalogId: string, ep: number): string {
+  return `${catalogId}:${ep}`;
+}
+
 export function getResumeTime(episodeKey: string): number {
-  const entry = readResumeMap()[episodeKey];
-  if (!entry || typeof entry.t !== "number" || !Number.isFinite(entry.t) || entry.t < 5) return 0;
-  return entry.t;
+  const map = readResumeMap();
+  const candidates = [
+    map[episodeKey],
+    map[`${episodeKey}:sub`],
+    map[`${episodeKey}:dub`],
+  ].filter(
+    (entry): entry is { t: number; at: number } =>
+      Boolean(entry && typeof entry.t === "number" && Number.isFinite(entry.t) && entry.t >= 5)
+  );
+  if (candidates.length === 0) return 0;
+  // Prefer the direct canonical entry if present, otherwise the most recently updated legacy track.
+  if (map[episodeKey] && map[episodeKey].t >= 5) return map[episodeKey].t;
+  candidates.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  return candidates[0].t;
 }
 
 export function saveResumeTime(episodeKey: string, seconds: number, duration: number): void {
@@ -478,6 +497,8 @@ export function saveResumeTime(episodeKey: string, seconds: number, duration: nu
     // Clear resume once within the final 6% or 25s of the episode so re-watching starts fresh.
     if (seconds < 5 || duration - seconds < Math.min(25, duration * 0.06)) {
       delete map[episodeKey];
+      delete map[`${episodeKey}:sub`];
+      delete map[`${episodeKey}:dub`];
     } else {
       map[episodeKey] = { t: Math.floor(seconds), at: Date.now() };
       const keys = Object.keys(map);

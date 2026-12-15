@@ -1,20 +1,33 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
-import { BsArrowCounterclockwise, BsGear, BsImage, BsTrash, BsUpload, BsX } from "react-icons/bs";
+import {
+  BsArrowCounterclockwise,
+  BsCheck2,
+  BsGear,
+  BsImage,
+  BsPlus,
+  BsX,
+} from "react-icons/bs";
 import useFocusTrap from "@/hooks/useFocusTrap";
 import useGlassPreferences, { WALLPAPER_OPTIONS } from "@/lib/glassPreferences";
 import {
+  MAX_CUSTOM_WALLPAPERS,
+  canAddCustomWallpaper,
   clearCustomWallpaper,
-  getCachedCustomWallpaperUrl,
-  loadCustomWallpaper,
+  getCachedCustomWallpapers,
+  loadCustomWallpapers,
+  remainingWallpaperSlots,
+  removeCustomWallpaper,
+  resolveActiveWallpaper,
   saveCustomWallpaperFile,
-  subscribeCustomWallpaper,
+  subscribeCustomWallpapers,
+  type CustomWallpaperItem,
 } from "@/lib/customWallpaper";
 import { supportsBackdropRefraction } from "@/lib/liquidOptics";
 import useToasts from "@/lib/toast";
-import Logo from "@/components/Logo";
 
-const solidMaterialQuery = "(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)";
+const solidMaterialQuery =
+  "(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)";
 const readSolidPreference = () => window.matchMedia(solidMaterialQuery).matches;
 const subscribeToSolidPreference = (onChange: () => void) => {
   const media = window.matchMedia(solidMaterialQuery);
@@ -28,7 +41,7 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
     optics,
     wallpaper,
     customWallpaperActive,
-    customWallpaperName,
+    customWallpaperId,
     customWallpaperDim,
     setTint,
     setOptics,
@@ -44,31 +57,58 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const trapRef = useFocusTrap<HTMLDivElement>(true);
   const refractive = supportsBackdropRefraction();
-  const preferSolidMaterials = useSyncExternalStore(subscribeToSolidPreference, readSolidPreference, () => false);
+  const preferSolidMaterials = useSyncExternalStore(
+    subscribeToSolidPreference,
+    readSolidPreference,
+    () => false
+  );
   const liveOptics = refractive && optics && !preferSolidMaterials;
 
-  const [photoUrl, setPhotoUrl] = useState<string | null>(getCachedCustomWallpaperUrl);
+  const [photos, setPhotos] = useState<CustomWallpaperItem[]>(getCachedCustomWallpapers);
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    const unsub = subscribeCustomWallpaper((url) => setPhotoUrl(url));
-    if (!getCachedCustomWallpaperUrl()) {
-      void loadCustomWallpaper().then((url) => {
-        if (url) setPhotoUrl(url);
-      });
-    }
+    const unsub = subscribeCustomWallpapers((items) => setPhotos(items));
+    void loadCustomWallpapers().then((items) => setPhotos(items));
     return unsub;
   }, []);
 
+  const activePhoto = resolveActiveWallpaper(photos, customWallpaperId);
+  const canAddMore = canAddCustomWallpaper(photos.length, MAX_CUSTOM_WALLPAPERS);
+
   const handlePhotoUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!file) return;
+    if (!files.length) return;
+
+    const slots = remainingWallpaperSlots(photos.length, MAX_CUSTOM_WALLPAPERS);
+    if (slots <= 0) {
+      push(`Maximum ${MAX_CUSTOM_WALLPAPERS} custom photos reached`, "info", {
+        detail: "Remove one to upload another.",
+      });
+      return;
+    }
+
+    const toProcess = files.slice(0, slots);
     setUploading(true);
+    let lastSaved: CustomWallpaperItem | null = null;
     try {
-      const saved = await saveCustomWallpaperFile(file);
-      setCustomWallpaperActive(true, saved.label);
-      push("Wallpaper updated", "success", { detail: saved.label });
+      for (const file of toProcess) {
+        lastSaved = await saveCustomWallpaperFile(file);
+      }
+      if (lastSaved) {
+        setCustomWallpaperActive(true, lastSaved.label, lastSaved.id);
+        push(
+          toProcess.length > 1
+            ? `Added ${toProcess.length} custom wallpapers`
+            : "Wallpaper updated",
+          "success",
+          { detail: lastSaved.label }
+        );
+      }
+      if (files.length > slots) {
+        push(`Saved first ${slots} photo${slots === 1 ? "" : "s"} (max ${MAX_CUSTOM_WALLPAPERS})`, "info");
+      }
     } catch (err) {
       push("Couldn't set wallpaper", "error", {
         detail: err instanceof Error ? err.message : "Try another image.",
@@ -78,10 +118,19 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const handleRemovePhoto = async () => {
-    await clearCustomWallpaper();
-    setCustomWallpaperActive(false, null);
-    push("Custom wallpaper removed", "info");
+  const handleSelectPhoto = (item: CustomWallpaperItem) => {
+    setCustomWallpaperActive(true, item.label, item.id);
+  };
+
+  const handleRemovePhoto = async (item: CustomWallpaperItem) => {
+    const remaining = await removeCustomWallpaper(item.id);
+    if (remaining.length === 0) {
+      setCustomWallpaperActive(false, null, null);
+    } else if (customWallpaperId === item.id || activePhoto?.id === item.id) {
+      const next = remaining[0];
+      setCustomWallpaperActive(customWallpaperActive, next.label, next.id);
+    }
+    push("Custom photo removed", "info");
   };
 
   const handleReset = async () => {
@@ -90,46 +139,90 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div ref={trapRef} role="dialog" aria-labelledby={titleId} tabIndex={-1}
-      className="glass-strong liquid-light liquid-popover glass-settings absolute right-0 top-[calc(100%+14px)] z-50 outline-none">
+    <div
+      ref={trapRef}
+      role="dialog"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      className="glass-strong liquid-light liquid-popover glass-settings absolute right-0 top-[calc(100%+14px)] z-50 outline-none"
+    >
       <header className="flex shrink-0 items-start justify-between gap-3">
         <div>
           <p className="glass-settings__eyebrow">Make it yours</p>
-          <h2 id={titleId} className="glass-settings__title">Liquid Glass</h2>
+          <h2 id={titleId} className="glass-settings__title">
+            Liquid Glass
+          </h2>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close appearance settings"
-          className="press -mr-1 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/[0.045] text-[var(--ink-soft)] transition hover:bg-white/10">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close appearance settings"
+          className="press -mr-1 -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/[0.045] text-[var(--ink-soft)] transition hover:bg-white/10"
+        >
           <BsX size={21} />
         </button>
       </header>
       <div className="liquid-surface-scroll">
-        <p className="glass-settings__description">A little more clarity. A little more depth.<br />Find the material that feels right to you.</p>
+        <p className="glass-settings__description">
+          A little more clarity. A little more depth.
+          <br />
+          Find the material that feels right to you.
+        </p>
 
         <div className="mb-5 mt-6">
           <div className="flex items-center justify-between">
-            <label htmlFor={rangeId} className="glass-settings__row-label">Appearance</label>
-            <output htmlFor={rangeId} className="tnum text-[11px] text-[var(--ink-faint)]">{tint}% tinted</output>
+            <label htmlFor={rangeId} className="glass-settings__row-label">
+              Appearance
+            </label>
+            <output htmlFor={rangeId} className="tnum text-[11px] text-[var(--ink-faint)]">
+              {tint === 0 ? "Ultra clear" : `${tint}% tinted`}
+            </output>
           </div>
-          <input id={rangeId} type="range" min={0} max={100} step={1} value={tint}
-            aria-valuetext={`${tint} percent tinted`}
-            onChange={(event) => setTint(Number(event.target.value))} className="glass-settings__range" />
-          <div className="glass-settings__labels"><span>Ultra clear</span><span>Fully tinted</span></div>
+          <input
+            id={rangeId}
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={tint}
+            aria-valuetext={tint === 0 ? "Ultra clear" : `${tint} percent tinted`}
+            onChange={(event) => setTint(Number(event.target.value))}
+            className="glass-settings__range"
+          />
+          <div className="glass-settings__labels">
+            <span>Ultra clear</span>
+            <span>Fully tinted</span>
+          </div>
         </div>
 
         <div className="glass-settings__row">
           <div>
-            <p id={`${rangeId}-optics`} className="glass-settings__row-label">Optical refraction</p>
-            <p className="glass-settings__row-meta">{preferSolidMaterials ? "System accessibility overrides optics" : refractive ? "Light bends at the edges" : "Layered fallback in this browser"}</p>
+            <p id={`${rangeId}-optics`} className="glass-settings__row-label">
+              Optical refraction
+            </p>
+            <p className="glass-settings__row-meta">
+              {preferSolidMaterials
+                ? "System accessibility overrides optics"
+                : refractive
+                  ? "Light bends at the edges"
+                  : "Layered fallback in this browser"}
+            </p>
           </div>
-          <button type="button" role="switch" aria-labelledby={`${rangeId}-optics`}
-            aria-checked={liveOptics} disabled={!refractive || preferSolidMaterials} onClick={() => setOptics(!optics)}
-            className="liquid-switch disabled:cursor-not-allowed disabled:opacity-50">
+          <button
+            type="button"
+            role="switch"
+            aria-labelledby={`${rangeId}-optics`}
+            aria-checked={liveOptics}
+            disabled={!refractive || preferSolidMaterials}
+            onClick={() => setOptics(!optics)}
+            className="liquid-switch disabled:cursor-not-allowed disabled:opacity-50"
+          >
             <span className="liquid-switch__thumb" />
           </button>
         </div>
 
         <div className="border-t border-white/12 pt-4">
-          <p className="glass-settings__row-label">Backdrop &amp; logo edition</p>
+          <p className="glass-settings__row-label">Backdrop</p>
           <div className="glass-settings__wallpapers">
             {WALLPAPER_OPTIONS.map((choice) => (
               <button
@@ -140,76 +233,114 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
                 title={choice.tagline}
                 onClick={() => setWallpaper(choice.id)}
               >
-                <span className={`glass-wallpaper-choice__preview glass-wallpaper-choice__preview--${choice.id} relative flex items-center justify-center`}>
-                  <Logo wallpaperOverride={choice.id} className="h-7 w-7 shadow-md" />
-                </span>
+                <span
+                  className={`glass-wallpaper-choice__preview glass-wallpaper-choice__preview--${choice.id} block`}
+                  aria-hidden="true"
+                />
                 <span>{choice.label}</span>
               </button>
             ))}
           </div>
-          <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--ink-soft)]">Each backdrop switches both your wallpaper and Zenkai&apos;s bespoke 3D emblem.</p>
+          <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--ink-soft)]">
+            Switches the ambient gradient backdrop behind Liquid Glass.
+          </p>
         </div>
 
-        {/* ── Custom Photo Wallpaper ── */}
+        {/* ── Custom Photo Wallpapers (up to 5) ── */}
         <div className="mt-4 border-t border-white/12 pt-4">
           <div className="flex items-center justify-between gap-2">
-            <p className="glass-settings__row-label">Your photo wallpaper</p>
+            <div>
+              <p className="glass-settings__row-label">Your photo wallpapers</p>
+              <p className="tnum text-[10.5px] text-[var(--ink-faint)]">
+                {photos.length} / {MAX_CUSTOM_WALLPAPERS} saved
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              disabled={uploading}
-              className="press inline-flex items-center gap-1.5 rounded-full bg-white/[0.11] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-white/[0.18] disabled:opacity-60"
+              disabled={uploading || !canAddMore}
+              className="press inline-flex items-center gap-1 rounded-full bg-white/[0.11] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-white/[0.18] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <BsUpload size={11} />
-              {uploading ? "Saving…" : photoUrl ? "Change photo" : "Upload photo"}
+              <BsPlus size={14} />
+              {uploading ? "Saving…" : canAddMore ? "Add photo" : "Limit 5/5"}
             </button>
             <input
               ref={fileRef}
               type="file"
               accept="image/*"
-              aria-label="Upload custom wallpaper photo"
+              multiple
+              aria-label="Upload custom wallpaper photos"
               onChange={(e) => void handlePhotoUpload(e)}
               className="hidden"
             />
           </div>
 
-          {photoUrl ? (
-            <div className="mt-2.5 space-y-2.5">
-              <div className="flex items-center gap-2.5 rounded-[14px] bg-white/[0.06] p-2 ring-1 ring-white/10">
-                <button
-                  type="button"
-                  onClick={() => setCustomWallpaperActive(true)}
-                  aria-pressed={customWallpaperActive}
-                  className={`relative h-11 w-16 shrink-0 overflow-hidden rounded-[9px] ring-2 transition ${
-                    customWallpaperActive ? "ring-[#7eb8ff]" : "ring-white/15 opacity-75 hover:opacity-100"
-                  }`}
-                >
-                  <img src={photoUrl} alt="Custom wallpaper preview" className="h-full w-full object-cover" />
-                </button>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12px] font-semibold text-[var(--ink)]">
-                    {customWallpaperName || "Custom photo"}
-                  </p>
-                  <p className="text-[10.5px] text-[var(--ink-faint)]">
-                    {customWallpaperActive ? "Active on main page" : "Tap thumbnail to apply"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleRemovePhoto()}
-                  aria-label="Remove custom wallpaper"
-                  title="Remove custom wallpaper"
-                  className="press flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-[var(--ink-soft)] transition hover:bg-white/14 hover:text-white"
-                >
-                  <BsTrash size={12} />
-                </button>
+          {photos.length > 0 ? (
+            <div className="mt-3 space-y-3">
+              <div className="grid grid-cols-5 gap-1.5">
+                {photos.map((item) => {
+                  const selected = customWallpaperActive && activePhoto?.id === item.id;
+                  return (
+                    <div key={item.id} className="group relative">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPhoto(item)}
+                        aria-label={`Use wallpaper ${item.label}`}
+                        aria-pressed={selected}
+                        title={item.label}
+                        className={`relative block aspect-[4/5] w-full overflow-hidden rounded-[10px] ring-2 transition ${
+                          selected
+                            ? "ring-[#7eb8ff]"
+                            : "ring-white/15 opacity-80 hover:opacity-100"
+                        }`}
+                      >
+                        <img
+                          src={item.url}
+                          alt={item.label}
+                          className="h-full w-full object-cover"
+                        />
+                        {selected && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#7eb8ff] text-[#051829] shadow"
+                          >
+                            <BsCheck2 size={11} />
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemovePhoto(item)}
+                        aria-label={`Remove ${item.label}`}
+                        title={`Remove ${item.label}`}
+                        className="press absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-white/90 ring-1 ring-white/25 transition hover:bg-black"
+                      >
+                        <BsX size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {canAddMore && (
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={uploading}
+                    aria-label="Add another custom wallpaper"
+                    className="press flex aspect-[4/5] w-full items-center justify-center rounded-[10px] border border-dashed border-white/25 bg-white/[0.04] text-[var(--ink-soft)] transition hover:border-white/45 hover:bg-white/[0.09] hover:text-white"
+                  >
+                    <BsPlus size={18} />
+                  </button>
+                )}
               </div>
 
-              {customWallpaperActive && (
+              {customWallpaperActive && activePhoto && (
                 <div>
                   <div className="flex items-center justify-between">
-                    <label htmlFor={dimId} className="text-[11px] font-medium text-[var(--ink-soft)]">
-                      Photo dimming
+                    <label
+                      htmlFor={dimId}
+                      className="truncate pr-2 text-[11px] font-medium text-[var(--ink-soft)]"
+                    >
+                      {activePhoto.label} · Dimming
                     </label>
                     <output htmlFor={dimId} className="tnum text-[10.5px] text-[var(--ink-faint)]">
                       {customWallpaperDim}%
@@ -237,7 +368,7 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
               className="press mt-2.5 flex w-full items-center justify-center gap-2 rounded-[14px] border border-dashed border-white/20 bg-white/[0.04] px-3 py-3 text-[11.5px] font-medium text-[var(--ink-soft)] transition hover:border-white/35 hover:bg-white/[0.08] hover:text-white"
             >
               <BsImage size={14} className="text-[var(--accent)]" />
-              Choose any photo from your device
+              Upload up to {MAX_CUSTOM_WALLPAPERS} photos from your device
             </button>
           )}
         </div>
@@ -255,10 +386,27 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
         </Link>
 
         <footer className="glass-settings__footnote flex items-start justify-between gap-4">
-          <p><span className={`mr-1 inline-block h-1.5 w-1.5 rounded-full ${liveOptics ? "bg-[#478c83]" : "bg-[#8194a8]"}`} />
-            {preferSolidMaterials ? "System accessibility preference honored" : liveOptics ? "Live backdrop refraction" : "Layered glass material"}<br />Saved on this device. Respects system accessibility.</p>
-          <button type="button" onClick={() => void handleReset()} aria-label="Reset material settings" title="Reset material settings"
-            className="press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/[0.04] text-[var(--ink-soft)] hover:bg-white/[0.08]">
+          <p>
+            <span
+              className={`mr-1 inline-block h-1.5 w-1.5 rounded-full ${
+                liveOptics ? "bg-[#478c83]" : "bg-[#8194a8]"
+              }`}
+            />
+            {preferSolidMaterials
+              ? "System accessibility preference honored"
+              : liveOptics
+                ? "Live backdrop refraction"
+                : "Layered glass material"}
+            <br />
+            Saved on this device. Respects system accessibility.
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleReset()}
+            aria-label="Reset material settings"
+            title="Reset material settings"
+            className="press flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/[0.04] text-[var(--ink-soft)] hover:bg-white/[0.08]"
+          >
             <BsArrowCounterclockwise size={13} />
           </button>
         </footer>

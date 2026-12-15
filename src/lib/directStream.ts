@@ -25,7 +25,7 @@ import {
   type SkipSpan,
 } from "@/lib/nativeSource";
 import { getServer, type StreamLang } from "@/server/stream";
-import { apiUrl } from "./apiOrigin.js";
+import { apiUrl, isCrossOriginApi } from "./apiOrigin.js";
 
 export interface DirectCandidate {
   id: string;
@@ -65,6 +65,8 @@ export interface DirectRaceOptions {
   signal?: AbortSignal;
   /** Bypass the episode cache (e.g. after a fatal CDN failure or Rescan) */
   bypassCache?: boolean;
+  /** When true (default), race engines concurrently; when false, try sequentially. */
+  parallelRace?: boolean;
   /** Dependency injection for unit tests */
   resolvePage?: (url: string, opts?: ResolveOptions) => ReturnType<typeof resolveStream>;
   fetchApi?: (url: string, signal?: AbortSignal) => ReturnType<typeof fetchSource>;
@@ -87,6 +89,7 @@ const DEFAULT_RELAY_HOSTS = [
   "midnightarchives.org",
   "dramahot.top",
   "drama1.cfd",
+  "media.hianimetv.ch",
 ];
 const relayHosts = new Set<string>(DEFAULT_RELAY_HOSTS);
 
@@ -360,38 +363,57 @@ async function tryServerRace(
   if (excludeIds.length) params.set("exclude", excludeIds.join(","));
   if (rankedOrder.length) params.set("order", rankedOrder.join(","));
 
-  try {
-    const res = await fetch(apiUrl(`/api/source?${params.toString()}`), { signal });
-    if (!res.ok) return null;
-    const body = (await res.json()) as {
-      ok?: boolean;
-      sourceId?: string;
-      label?: string;
-      playlist?: string;
-      tracks?: { url: string; label: string }[];
-      intro?: SkipSpan;
-      outro?: SkipSpan;
-      latencyMs?: number;
-      backups?: HotBackupStream[];
-    };
-    if (!body?.ok || typeof body.playlist !== "string" || !body.playlist) return null;
-    const backups: HotBackupStream[] = Array.isArray(body.backups)
-      ? body.backups.filter((b) => Boolean(b && typeof b.playlist === "string" && b.playlist))
-      : [];
-    return {
-      sourceId: body.sourceId || preferredId || "megaplay",
-      label: body.label || getServer(body.sourceId || "megaplay").label,
-      method: "api",
-      playlist: body.playlist,
-      tracks: Array.isArray(body.tracks) ? body.tracks : [],
-      intro: body.intro ?? null,
-      outro: body.outro ?? null,
-      resolvedMs: typeof body.latencyMs === "number" ? body.latencyMs : Date.now() - started,
-      backups,
-    };
-  } catch {
-    return null;
+  const requestUrl = apiUrl(`/api/source?${params.toString()}`);
+  const fetchInit: RequestInit = {
+    signal,
+    headers: { accept: "application/json" },
+    ...(isCrossOriginApi() ? { credentials: "omit", mode: "cors" } : {}),
+  };
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal?.aborted) return null;
+    try {
+      const res = await fetch(requestUrl, fetchInit);
+      if (res.status >= 500 && attempt === 0 && !signal?.aborted) {
+        await new Promise((r) => setTimeout(r, 260));
+        continue;
+      }
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        ok?: boolean;
+        sourceId?: string;
+        label?: string;
+        playlist?: string;
+        tracks?: { url: string; label: string }[];
+        intro?: SkipSpan;
+        outro?: SkipSpan;
+        latencyMs?: number;
+        backups?: HotBackupStream[];
+      };
+      if (!body?.ok || typeof body.playlist !== "string" || !body.playlist) return null;
+      const backups: HotBackupStream[] = Array.isArray(body.backups)
+        ? body.backups.filter((b) => Boolean(b && typeof b.playlist === "string" && b.playlist))
+        : [];
+      return {
+        sourceId: body.sourceId || preferredId || "megaplay",
+        label: body.label || getServer(body.sourceId || "megaplay").label,
+        method: "api",
+        playlist: body.playlist,
+        tracks: Array.isArray(body.tracks) ? body.tracks : [],
+        intro: body.intro ?? null,
+        outro: body.outro ?? null,
+        resolvedMs: typeof body.latencyMs === "number" ? body.latencyMs : Date.now() - started,
+        backups,
+      };
+    } catch {
+      if (attempt === 0 && !signal?.aborted) {
+        await new Promise((r) => setTimeout(r, 260));
+        continue;
+      }
+      return null;
+    }
   }
+  return null;
 }
 
 async function attemptCandidate(
@@ -441,9 +463,10 @@ export async function raceDirectStreams(options: DirectRaceOptions): Promise<Dir
     lang,
     preferredId = null,
     excludeIds = [],
-    timeoutMs = 8_000,
+    timeoutMs = 14_000,
     signal,
     bypassCache = false,
+    parallelRace = true,
     resolvePage,
     fetchApi,
   } = options;
@@ -461,7 +484,7 @@ export async function raceDirectStreams(options: DirectRaceOptions): Promise<Dir
   }
 
   // Ultra-fast browser path: 1 single HTTP round-trip server-side parallel race with EWMA ranking & hot backups.
-  if (!fetchApi && !resolvePage && typeof window !== "undefined") {
+  if (parallelRace && !fetchApi && !resolvePage && typeof window !== "undefined") {
     const raceController = new AbortController();
     const onParentAbort = () => raceController.abort();
     signal?.addEventListener("abort", onParentAbort, { once: true });
@@ -490,6 +513,41 @@ export async function raceDirectStreams(options: DirectRaceOptions): Promise<Dir
 
   const activeResolvePage = resolvePage ?? resolveStream;
   const activeFetchApi = fetchApi ?? ((url: string, sig?: AbortSignal) => fetchSource(url, fetch, sig));
+
+  // Sequential mode when parallelRace is disabled in Settings
+  if (!parallelRace) {
+    const seqBatch = candidates.slice(0, 6);
+    const seqTried: string[] = [];
+    const seqController = new AbortController();
+    const onParentAbort = () => seqController.abort();
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => seqController.abort(), timeoutMs);
+    try {
+      for (const candidate of seqBatch) {
+        if (seqController.signal.aborted) break;
+        seqTried.push(candidate.id);
+        const result = await attemptCandidate(
+          candidate,
+          seqController.signal,
+          activeResolvePage,
+          activeFetchApi
+        );
+        if (result) {
+          recordDirectSuccess(result.sourceId, result.resolvedMs);
+          setCachedDirectStream(ids, ep, lang, result);
+          return { winner: result, tried: seqTried };
+        }
+        if (!seqController.signal.aborted) {
+          recordDirectFailure(candidate.id);
+        }
+      }
+      return { winner: null, tried: seqTried };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onParentAbort);
+      seqController.abort();
+    }
+  }
 
   const batch = candidates.slice(0, 4);
   const raceController = new AbortController();

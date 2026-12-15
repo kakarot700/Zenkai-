@@ -6,6 +6,8 @@ import CloudSyncBootstrap from "@/components/CloudSyncBootstrap";
 import AndroidRuntimeBridge from "@/components/AndroidRuntimeBridge";
 import BackToTop from "@/components/BackToTop";
 import BrandIntro from "@/components/BrandIntro";
+import ContextualTip from "@/components/ContextualTip";
+import SpotlightTour from "@/components/SpotlightTour";
 import Navbar from "@/components/Navbar";
 import NotificationBootstrap from "@/components/NotificationBootstrap";
 import OfflineIndicator from "@/components/OfflineIndicator";
@@ -110,6 +112,17 @@ const NavigationChrome = () => {
   return /^\/(watch|play)(\/|$)/.test(pathname) ? null : <Navbar />;
 };
 
+const RouteContextualTip = ({ ready }: { ready: boolean }) => {
+  const { pathname } = useLocation();
+  if (!ready) return null;
+  if (pathname.startsWith("/watch/")) return <ContextualTip key="watch" tipId="watch" />;
+  if (pathname.startsWith("/settings")) return <ContextualTip key="settings" tipId="settings" />;
+  if (pathname.startsWith("/schedule")) return <ContextualTip key="schedule" tipId="schedule" />;
+  if (pathname.startsWith("/mylist")) return <ContextualTip key="mylist" tipId="mylist" />;
+  if (pathname.startsWith("/browse")) return <ContextualTip key="browse" tipId="browse" />;
+  return null;
+};
+
 const AnimatedRoutes = () => {
   const location = useLocation();
 
@@ -173,9 +186,13 @@ const HealthBootstrap = () => {
 };
 
 export default function App() {
+  const [introDone, setIntroDone] = useState(false);
+
   return (
     <HashRouter>
-      <BrandIntro />
+      <BrandIntro onComplete={() => setIntroDone(true)} />
+      <SpotlightTour ready={introDone} />
+      <RouteContextualTip ready={introDone} />
       <LiquidGlassSystem />
       <SceneBackdrop />
       <div className="grain" aria-hidden="true" />

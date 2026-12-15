@@ -38,10 +38,11 @@ import {
   BsVolumeMuteFill,
   BsVolumeUpFill,
 } from "react-icons/bs";
-import { apiUrl } from "@/lib/apiOrigin";
+import { apiUrl, isCrossOriginApi } from "@/lib/apiOrigin";
 import { hostNeedsRelay, markHostNeedsRelay } from "@/lib/directStream";
 import { saveBlob } from "@/lib/download";
 import { isProgressiveVideoUrl, type SkipSpan } from "@/lib/nativeSource";
+import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
 import {
   activeCueObjectsAt,
   parseVttCues,
@@ -101,6 +102,7 @@ export interface NativePlayerProps {
   onPrevEpisode?: () => void;
   onNextEpisode?: () => void;
   onPlayback: () => void;
+  onProgress?: (seconds: number, duration: number) => void;
   onEnded: () => void;
   /** The playlist could not be played even after relay + recovery retries */
   onFatal: (resumeAtSec?: number) => void;
@@ -143,6 +145,7 @@ export default function NativePlayer({
   onPrevEpisode,
   onNextEpisode,
   onPlayback,
+  onProgress,
   onEnded,
   onFatal,
 }: NativePlayerProps) {
@@ -183,6 +186,8 @@ export default function NativePlayer({
   const resumedRef = useRef(false);
   const onFatalRef = useRef(onFatal);
   onFatalRef.current = onFatal;
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
   const hasPlayedFrameRef = useRef(false);
 
   const subtitlesPrefs = usePlayerSettings((s) => s.subtitles);
@@ -279,7 +284,10 @@ export default function NativePlayer({
     }
     let alive = true;
     const controller = new AbortController();
-    fetch(relayedAsset(activeTrackUrl), { signal: controller.signal })
+    fetch(relayedAsset(activeTrackUrl), {
+      signal: controller.signal,
+      ...(isCrossOriginApi() ? { credentials: "omit", mode: "cors" } : {}),
+    })
       .then((res) => (res.ok ? res.text() : ""))
       .then((text) => {
         if (!alive) return;
@@ -398,12 +406,16 @@ export default function NativePlayer({
     const video = videoRef.current;
     if (!video || !playlist || !isSafeHttps(playlist)) return;
 
+    const nativeAndroid = isCapacitorAndroid(
+      typeof window !== "undefined" ? (window as unknown as RuntimeWindowLike) : null
+    );
+    const crossOriginApi = isCrossOriginApi();
     let disposed = false;
     let hls: HlsType | null = null;
     let directFileRetried = false;
     let relayWatchdogTimer: number | null = null;
     let fatalWatchdogTimer: number | null = null;
-    let throughRelay = preferRelay || hostNeedsRelay(playlist);
+    let throughRelay = preferRelay || nativeAndroid || hostNeedsRelay(playlist);
     resumedRef.current = false;
     hasPlayedFrameRef.current = false;
     autoSkippedRef.current = { intro: false, outro: false };
@@ -449,6 +461,9 @@ export default function NativePlayer({
         resumedRef.current = true;
         if (initialTime > 1 && (!Number.isFinite(video.duration) || initialTime < video.duration - 5)) {
           video.currentTime = initialTime;
+          if (initialTime >= 5) {
+            flashBadge(`Continued ${formatClock(initialTime)}`, "center");
+          }
           return;
         }
         if (playbackPrefs.resumePosition && episodeKey) {
@@ -509,6 +524,24 @@ export default function NativePlayer({
         return;
       }
 
+      const normalizeRelayUrl = (rawUrl: string, asPlaylist: boolean): string => {
+        let next = rawUrl;
+        if (crossOriginApi && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/api\/media/i.test(next)) {
+          try {
+            const parsed = new URL(next);
+            next = apiUrl(`${parsed.pathname}${parsed.search}`);
+          } catch {
+            // keep original URL
+          }
+        } else if (next.startsWith("/api/media")) {
+          next = apiUrl(next);
+        }
+        if (asPlaylist && next.includes("/api/media?u=") && !next.includes("pl=1")) {
+          next = next.replace("/api/media?u=", "/api/media?pl=1&u=");
+        }
+        return next;
+      };
+
       const BaseLoader = Hls.DefaultConfig.loader;
       class RelayedPlaylistLoader extends BaseLoader {
         override load(
@@ -516,36 +549,50 @@ export default function NativePlayer({
           config: Parameters<InstanceType<typeof BaseLoader>["load"]>[1],
           callbacks: Parameters<InstanceType<typeof BaseLoader>["load"]>[2]
         ) {
-          if (
-            typeof context?.url === "string" &&
-            context.url.includes("/api/media?u=") &&
-            !context.url.includes("pl=1")
-          ) {
-            context.url = context.url.replace("/api/media?u=", "/api/media?pl=1&u=");
+          if (typeof context?.url === "string") {
+            context.url = normalizeRelayUrl(context.url, true);
+          }
+          super.load(context, config, callbacks);
+        }
+      }
+
+      class RelayedFragLoader extends BaseLoader {
+        override load(
+          context: Parameters<InstanceType<typeof BaseLoader>["load"]>[0],
+          config: Parameters<InstanceType<typeof BaseLoader>["load"]>[1],
+          callbacks: Parameters<InstanceType<typeof BaseLoader>["load"]>[2]
+        ) {
+          if (typeof context?.url === "string") {
+            context.url = normalizeRelayUrl(context.url, false);
           }
           super.load(context, config, callbacks);
         }
       }
 
       hls = new Hls({
-        enableWorker: true,
+        // Android WebView OEM builds frequently stall or fail on blob: workers.
+        enableWorker: !nativeAndroid,
         startFragPrefetch: true,
         pLoader: RelayedPlaylistLoader as unknown as NonNullable<typeof Hls.DefaultConfig.pLoader>,
+        fLoader: RelayedFragLoader as unknown as NonNullable<typeof Hls.DefaultConfig.fLoader>,
+        xhrSetup: (xhr) => {
+          xhr.withCredentials = false;
+        },
         startLevel: -1,
         capLevelToPlayerSize: false,
         maxBufferLength: 35,
         maxMaxBufferLength: 75,
         backBufferLength: 30,
         maxBufferHole: 0.6,
-        manifestLoadingTimeOut: 5_500,
-        manifestLoadingMaxRetry: startRelayed ? 2 : 1,
-        manifestLoadingRetryDelay: 180,
-        levelLoadingTimeOut: 5_500,
-        levelLoadingMaxRetry: 2,
-        levelLoadingRetryDelay: 220,
-        fragLoadingTimeOut: 9_000,
-        fragLoadingMaxRetry: 3,
-        fragLoadingRetryDelay: 250,
+        manifestLoadingTimeOut: nativeAndroid ? 11_000 : 8_000,
+        manifestLoadingMaxRetry: startRelayed ? 3 : 1,
+        manifestLoadingRetryDelay: 250,
+        levelLoadingTimeOut: nativeAndroid ? 11_000 : 8_000,
+        levelLoadingMaxRetry: 3,
+        levelLoadingRetryDelay: 250,
+        fragLoadingTimeOut: nativeAndroid ? 16_000 : 12_000,
+        fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 300,
         nudgeMaxRetry: 8,
         nudgeOffset: 0.15,
         highBufferWatchdogPeriod: 1,
@@ -554,25 +601,35 @@ export default function NativePlayer({
       let mediaRecoveries = 0;
       let relayNetworkRetries = 0;
 
+      const armFatalWatchdog = (timeoutMs: number) => {
+        if (fatalWatchdogTimer) window.clearTimeout(fatalWatchdogTimer);
+        fatalWatchdogTimer = window.setTimeout(() => {
+          if (disposed || hasPlayedFrameRef.current) return;
+          if (video.readyState < 2) {
+            onFatalRef.current();
+          }
+        }, timeoutMs);
+      };
+
       // Startup watchdog: if first frame doesn't paint fast, escalate to relay -> next server!
       if (!startRelayed) {
         relayWatchdogTimer = window.setTimeout(() => {
           if (disposed || hasPlayedFrameRef.current || !hls || throughRelay) return;
           throughRelay = true;
           markHostNeedsRelay(playlist);
+          armFatalWatchdog(nativeAndroid ? 16_000 : 12_000);
           hls.loadSource(relayedPlaylist(playlist));
         }, 3_200);
       }
 
-      fatalWatchdogTimer = window.setTimeout(() => {
-        if (disposed || hasPlayedFrameRef.current) return;
-        if (video.readyState < 2) {
-          onFatalRef.current();
-        }
-      }, 7_500);
+      armFatalWatchdog(nativeAndroid ? 18_000 : 14_000);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (disposed || !hls) return;
+        // Stream manifest parsed — give mobile networks fresh headroom to fetch first segment.
+        if (!hasPlayedFrameRef.current) {
+          armFatalWatchdog(nativeAndroid ? 16_000 : 12_000);
+        }
         const rawLevels = hls.levels ?? [];
         const dedup = new Map<number, QualityLevelOption>();
         rawLevels.forEach((lvl, idx) => {
@@ -606,6 +663,16 @@ export default function NativePlayer({
         tryAutoplay();
       });
 
+      hls.on(Hls.Events.LEVEL_LOADED, () => {
+        if (disposed || hasPlayedFrameRef.current) return;
+        armFatalWatchdog(nativeAndroid ? 15_000 : 11_000);
+      });
+
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (disposed || hasPlayedFrameRef.current) return;
+        armFatalWatchdog(nativeAndroid ? 12_000 : 9_000);
+      });
+
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
         if (disposed || !hls) return;
         const level = hls.levels?.[data.level];
@@ -619,11 +686,13 @@ export default function NativePlayer({
           if (!throughRelay) {
             throughRelay = true;
             markHostNeedsRelay(playlist);
+            armFatalWatchdog(nativeAndroid ? 16_000 : 12_000);
             hls.loadSource(relayedPlaylist(playlist));
             return;
           }
-          if (relayNetworkRetries < 1) {
+          if (relayNetworkRetries < 2) {
             relayNetworkRetries += 1;
+            armFatalWatchdog(nativeAndroid ? 14_000 : 10_000);
             hls.startLoad();
             return;
           }
@@ -662,7 +731,14 @@ export default function NativePlayer({
     return () => {
       disposed = true;
       clearWatchdogs();
-      if (episodeKey && video && Number.isFinite(video.duration) && video.duration > 30) {
+      if (
+        episodeKey &&
+        video &&
+        hasPlayedFrameRef.current &&
+        video.currentTime >= 5 &&
+        Number.isFinite(video.duration) &&
+        video.duration > 30
+      ) {
         saveResumeTime(episodeKey, video.currentTime, video.duration);
       }
       video.removeEventListener("loadedmetadata", onLoadedMeta);
@@ -721,6 +797,7 @@ export default function NativePlayer({
       }
       setCurrentTime(t);
       if (d > 0) setDuration(d);
+      if (t > 1) onProgressRef.current?.(t, d);
 
       if (video.buffered.length) {
         setBufferedEnd(video.buffered.end(video.buffered.length - 1));
