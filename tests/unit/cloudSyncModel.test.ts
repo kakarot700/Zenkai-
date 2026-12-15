@@ -100,3 +100,12 @@ test("remote preferences and notification state are retained when present", () =
   assert.deepEqual(merged.player, { playback: { defaultLang: "dub" } });
   assert.deepEqual(merged.notifications, { reminders: { "anime-a": true } });
 });
+
+test("favorites from the guest profile are retained and unioned with cloud favorites", () => {
+  const guest = snapshot({ profile: { favoriteIds: ["anime-a", "anime-b"] } });
+  const cloud = snapshot({ profile: { favoriteIds: ["anime-b", "anime-c"] } });
+
+  const merged = mergeCloudSnapshot(guest, cloud);
+
+  assert.deepEqual(merged.profile.favoriteIds, ["anime-a", "anime-b", "anime-c"]);
+});
