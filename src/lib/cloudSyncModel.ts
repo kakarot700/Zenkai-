@@ -1,16 +1,17 @@
 export interface CloudListEntry {
-  status: string | null;
+  status: "watching" | "plan" | "completed" | "dropped" | "hold" | null;
   rating: number | null;
   addedAt: number;
-  [key: string]: unknown;
 }
 
 export interface CloudWatchProgress {
   id: string;
+  malId: number | null;
+  title: string;
+  poster: string | null;
   ep: number;
-  lang: string;
+  lang: "sub" | "dub";
   updatedAt: number;
-  [key: string]: unknown;
 }
 
 export interface CloudUserList {
