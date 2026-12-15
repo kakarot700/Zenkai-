@@ -25,7 +25,7 @@ export default function AccountPage() {
       ? user.user_metadata.display_name
       : "";
     setDisplayName(fallback);
-    void supabase.from("profiles")
+    void supabase.from("zenkai_profiles")
       .select("display_name")
       .eq("id", user.id)
       .maybeSingle()
@@ -83,7 +83,7 @@ export default function AccountPage() {
     setError("");
     setMessage("");
     try {
-      const { error: profileError } = await supabase.from("profiles").upsert({
+      const { error: profileError } = await supabase.from("zenkai_profiles").upsert({
         id: user.id,
         display_name: cleanName,
         updated_at: new Date().toISOString(),
