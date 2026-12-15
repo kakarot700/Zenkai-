@@ -36,15 +36,15 @@ export interface AndroidUpdateProgress {
 }
 
 export const BUNDLED_ANDROID_VERSION: InstalledAndroidVersion = {
-  versionName: "1.2.0",
-  versionCode: 5,
+  versionName: "1.3.0",
+  versionCode: 6,
   packageName: "app.otaku.anime",
 };
 
 export const FALLBACK_ANDROID_RELEASE: AndroidReleaseInfo = {
   versionName: "1.2.0",
   versionCode: 5,
-  apkFileName: "zenkai-1.2.0.apk",
+  apkFileName: "zenkai-1.3.0.apk",
   apkUrl: "https://zenkai-roan.vercel.app/api/android-release?download=1",
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: "https://zenkai-roan.vercel.app",
@@ -146,7 +146,7 @@ export function parseReleaseManifest(raw: unknown, sameOriginHost?: string | nul
   const apkFileName =
     typeof obj.apkFileName === "string" && /^[\w.-]+\.apk$/i.test(obj.apkFileName.trim())
       ? obj.apkFileName.trim()
-      : "zenkai-1.2.0.apk";
+      : "zenkai-1.3.0.apk";
   const sizeBytes =
     typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) && obj.sizeBytes > 0
       ? Math.floor(obj.sizeBytes)
