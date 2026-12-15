@@ -28,27 +28,12 @@ export interface CloudSnapshot {
   notifications: Record<string, unknown> | null;
 }
 
-const mergeHistory = (
-  local: CloudWatchProgress[],
-  cloud: CloudWatchProgress[]
-): CloudWatchProgress[] => {
-  const latest = new Map<string, CloudWatchProgress>();
-  for (const item of [...local, ...cloud]) {
-    if (!item || typeof item.id !== "string" || !Number.isFinite(item.ep) ||
-      (item.lang !== "sub" && item.lang !== "dub") || !Number.isFinite(item.updatedAt)) continue;
-    const key = JSON.stringify([item.id, item.ep, item.lang]);
-    const previous = latest.get(key);
-    if (!previous || item.updatedAt >= previous.updatedAt) latest.set(key, item);
-  }
-  return [...latest.values()]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 500);
-};
-
 /**
- * Merge a guest device's library into an existing account on first sign-in.
- * Existing cloud values win conflicts; guest-only entries and watched episodes
- * are retained. After this initial merge, the account snapshot is authoritative.
+ * Select the snapshot for an account bootstrap.
+ *
+ * A guest's device state is imported only when the account has no cloud row.
+ * Once that row exists, it is authoritative: merging stale local state again
+ * would resurrect items removed on another device.
  */
 export function mergeCloudSnapshot(
   local: CloudSnapshot,
@@ -56,34 +41,16 @@ export function mergeCloudSnapshot(
 ): CloudSnapshot {
   if (!cloud) return local;
 
-  const watched: Record<string, number[]> = {};
-  const watchedKeys = new Set([
-    ...Object.keys(local.userlist.watched ?? {}),
-    ...Object.keys(cloud.userlist.watched ?? {}),
-  ]);
-  for (const key of watchedKeys) {
-    watched[key] = [...new Set([
-      ...(local.userlist.watched?.[key] ?? []),
-      ...(cloud.userlist.watched?.[key] ?? []),
-    ])].sort((a, b) => a - b);
-  }
-
   return {
     profile: {
-      favoriteIds: [...new Set([
-        ...(local.profile?.favoriteIds ?? []),
-        ...(cloud.profile?.favoriteIds ?? []),
-      ])],
+      favoriteIds: [...(cloud.profile?.favoriteIds ?? local.profile?.favoriteIds ?? [])],
     },
     userlist: {
-      entries: { ...(local.userlist.entries ?? {}), ...(cloud.userlist.entries ?? {}) },
-      watched,
-      events: [...new Set([
-        ...(local.userlist.events ?? []),
-        ...(cloud.userlist.events ?? []),
-      ])].sort((a, b) => a - b).slice(-500),
+      entries: cloud.userlist?.entries ?? {},
+      watched: cloud.userlist?.watched ?? {},
+      events: cloud.userlist?.events ?? [],
     },
-    watchHistory: mergeHistory(local.watchHistory ?? [], cloud.watchHistory ?? []),
+    watchHistory: cloud.watchHistory ?? [],
     glass: cloud.glass ?? local.glass ?? null,
     player: cloud.player ?? local.player ?? null,
     notifications: cloud.notifications ?? local.notifications ?? null,
