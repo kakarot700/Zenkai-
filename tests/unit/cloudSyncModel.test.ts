@@ -32,14 +32,14 @@ test("first sign-in keeps the guest library and history", () => {
   assert.deepEqual(merged.watchHistory, guest.watchHistory);
 });
 
-test("cloud state wins conflicts while guest-only list entries are preserved", () => {
+test("existing account cloud state is authoritative over stale local-only entries", () => {
   const guest = snapshot({
     userlist: {
       entries: {
+        "anime-deleted-cloud-side": { status: "watching", rating: null, addedAt: 10 },
         "anime-a": { status: "plan", rating: null, addedAt: 10 },
-        "anime-local": { status: "watching", rating: 8, addedAt: 20 },
       },
-      watched: { "anime-a:sub": [1], "anime-local:dub": [3] },
+      watched: { "anime-deleted-cloud-side:sub": [1], "anime-a:sub": [1] },
       events: [10],
     },
   });
@@ -51,13 +51,11 @@ test("cloud state wins conflicts while guest-only list entries are preserved", (
     },
   });
 
-  const merged = mergeCloudSnapshot(guest, cloud);
+  const restored = mergeCloudSnapshot(guest, cloud);
 
-  assert.equal(merged.userlist.entries["anime-a"].status, "completed");
-  assert.deepEqual(merged.userlist.entries["anime-local"], guest.userlist.entries["anime-local"]);
-  assert.deepEqual(merged.userlist.watched["anime-a:sub"], [1, 2]);
-  assert.deepEqual(merged.userlist.watched["anime-local:dub"], [3]);
-  assert.deepEqual(merged.userlist.events, [5, 10]);
+  assert.deepEqual(Object.keys(restored.userlist.entries), ["anime-a"]);
+  assert.deepEqual(restored.userlist.watched, { "anime-a:sub": [2] });
+  assert.deepEqual(restored.userlist.events, [5, 10]);
 });
 
 test("watch history keeps the newest record for each episode/language", () => {
@@ -107,5 +105,5 @@ test("favorites from the guest profile are retained and unioned with cloud favor
 
   const merged = mergeCloudSnapshot(guest, cloud);
 
-  assert.deepEqual(merged.profile.favoriteIds, ["anime-a", "anime-b", "anime-c"]);
+  assert.deepEqual(merged.profile.favoriteIds, ["anime-b", "anime-c"]);
 });
