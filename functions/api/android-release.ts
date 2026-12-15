@@ -1,9 +1,8 @@
 // Cloudflare Pages mirror of the public Zenkai Android release endpoint.
-// The APK itself is served from Vercel Blob through the public endpoint.
+// The APK itself is served from the site's public/downloads directory.
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
 const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
-const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-1.3.0.apk";
 
 interface ReleasePayload {
   ok: true;
@@ -94,8 +93,10 @@ export async function onRequest(context: { request: Request }): Promise<Response
   }
   const url = new URL(request.url);
   if (url.searchParams.get("download") === "1") {
+    const release = await resolveRelease();
+    const apkUrl = `${SITE_ORIGIN}/downloads/${encodeURIComponent(release.apkFileName)}`;
     try {
-      const check = await fetch(APK_BLOB_URL, {
+      const check = await fetch(apkUrl, {
         method: "HEAD",
         cache: "no-store",
         signal: AbortSignal.timeout(4_000),
@@ -104,7 +105,7 @@ export async function onRequest(context: { request: Request }): Promise<Response
         headers.set("content-type", "application/json; charset=utf-8");
         headers.set("cache-control", "no-store");
         return new Response(
-          JSON.stringify({ ok: false, error: "The latest APK has not finished publishing yet. Please try again shortly." }),
+          JSON.stringify({ ok: false, error: `Zenkai ${release.versionName} has not finished publishing yet. Please try again shortly.` }),
           { status: 503, headers }
         );
       }
@@ -116,7 +117,7 @@ export async function onRequest(context: { request: Request }): Promise<Response
         { status: 503, headers }
       );
     }
-    headers.set("location", APK_BLOB_URL);
+    headers.set("location", apkUrl);
     headers.set("cache-control", "no-store");
     return new Response(null, { status: 302, headers });
   }
