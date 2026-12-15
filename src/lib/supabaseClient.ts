@@ -25,5 +25,5 @@ export const authRedirectUrl = (
 ).replace(/\/$/, "");
 
 /** Web OAuth returns to the site; Android OAuth returns through Zenkai's deep link. */
-export const getAuthRedirectUrl = (): string =>
-  resolveAuthRedirectUrl(Capacitor.isNativePlatform(), authRedirectUrl);
+export const getAuthRedirectUrl = (intent?: "recovery"): string =>
+  resolveAuthRedirectUrl(Capacitor.isNativePlatform(), authRedirectUrl, intent);

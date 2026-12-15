@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { App } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
+import { isPasswordRecoveryRedirect } from "@/lib/authRedirect";
 import { supabase } from "@/lib/supabaseClient";
 import useAuthStore from "@/hooks/useAuthStore";
 
@@ -29,8 +30,13 @@ async function acceptNativeAuthUrl(url: string): Promise<void> {
     useAuthStore.getState().setAuthError(error.message);
     return;
   }
-  useAuthStore.getState().setAuthError(null);
-  useAuthStore.getState().setSession(data.session);
+  const authStore = useAuthStore.getState();
+  authStore.setAuthError(null);
+  authStore.setSession(data.session);
+  if (isPasswordRecoveryRedirect(url)) {
+    authStore.setRecoveryMode(true);
+    if (typeof window !== "undefined") window.location.hash = "/account";
+  }
 }
 
 export default function AuthBootstrap() {

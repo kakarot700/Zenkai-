@@ -63,7 +63,7 @@ export default function AccountPage() {
 
       if (mode === "reset") {
         const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo: getAuthRedirectUrl(),
+          redirectTo: getAuthRedirectUrl("recovery"),
         });
         if (resetError) throw resetError;
         setMessage("If that email is registered, password reset instructions will be sent.");
