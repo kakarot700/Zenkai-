@@ -8,7 +8,6 @@ import useNotifications from "@/lib/notifications";
 import { getWatchHistory, restoreWatchHistory } from "@/server/stream";
 import { supabase } from "@/lib/supabaseClient";
 import { mergeCloudSnapshot, shouldImportLocalSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
-
 import { useCloudSyncStore } from "@/hooks/useCloudSyncStore";
 
 function collectLocalSnapshot(): CloudSnapshot {
@@ -18,10 +17,13 @@ function collectLocalSnapshot(): CloudSnapshot {
   const notifications = useNotifications.getState();
 
   return {
-    profile: { favoriteIds: useCurrentUser.getState().data.favoriteIds ?? [] },
-    userlist: { entries: list.entries, watched: list.watched, events: list.events.slice(-500) },
-    watchHistory: getWatchHistory().slice(0, 500),
-    // Custom wallpaper files stay device-local to avoid uploading large blobs.
+    profile: { favoriteIds: useCurrentUser.getState().data.favoriteIds },
+    userlist: {
+      entries: list.entries,
+      watched: list.watched,
+      events: list.events,
+    },
+    watchHistory: getWatchHistory(),
     glass: {
       tint: glass.tint,
       optics: glass.optics,
@@ -38,7 +40,9 @@ function collectLocalSnapshot(): CloudSnapshot {
       performance: player.performance,
     },
     notifications: {
+      items: notifications.items,
       reminders: notifications.reminders,
+      seenKeys: notifications.seenKeys,
       autoNotifyWatching: notifications.autoNotifyWatching,
       headsUpAlerts: notifications.headsUpAlerts,
       browserAlerts: notifications.browserAlerts,
@@ -96,16 +100,23 @@ export default function CloudSyncBootstrap() {
         dirty = true;
         return;
       }
-
       saving = true;
       useCloudSyncStore.getState().setStatus("syncing");
       try {
         const snapshot = collectLocalSnapshot();
         const { error } = await client
           .from("zenkai_user_state")
-          .upsert({ user_id: userId, data: snapshot, updated_at: new Date().toISOString() });
+          .upsert({
+            user_id: userId,
+            data: snapshot,
+            updated_at: new Date().toISOString(),
+          });
         if (error) throw error;
-        try { localStorage.setItem("zenkai-cloud-owner", userId); } catch { /* local marker is best-effort */ }
+        try {
+          localStorage.setItem("zenkai-cloud-owner", userId);
+        } catch {
+          // Local ownership marker is best-effort; RLS remains the security boundary.
+        }
         if (active) useCloudSyncStore.getState().setStatus("synced");
       } catch (cause) {
         if (active) {
@@ -146,14 +157,17 @@ export default function CloudSyncBootstrap() {
 
         const remote = remoteRow?.data ? (remoteRow.data as CloudSnapshot) : null;
         let previousOwnerId: string | null = null;
-        try { previousOwnerId = localStorage.getItem("zenkai-cloud-owner"); } catch { /* guest storage remains usable */ }
+        try {
+          previousOwnerId = localStorage.getItem("zenkai-cloud-owner");
+        } catch {
+          // Storage may be unavailable in private or restricted browsing modes.
+        }
         const importLocal = shouldImportLocalSnapshot(previousOwnerId, userId, Boolean(remote));
         if (!remote && !importLocal) resetLocalSnapshot();
+
         const local = collectLocalSnapshot();
         const merged = mergeCloudSnapshot(local, remote);
 
-        // First sign-in imports guest data. Existing accounts restore their cloud
-        // snapshot; a different account starts clean instead of inheriting it.
         if (remote) applyCloudSnapshot(merged);
 
         const authUser = useAuthStore.getState().user;
@@ -167,12 +181,6 @@ export default function CloudSyncBootstrap() {
           authUser?.email?.split("@")[0] ||
           "Zenkai member";
 
-        useCurrentUser.getState().mutate({
-          name: displayName,
-          email: authUser?.email ?? "",
-          favoriteIds: merged.profile.favoriteIds,
-        });
-
         const { error: saveProfileError } = await client.from("zenkai_profiles").upsert({
           id: userId,
           display_name: displayName,
@@ -182,6 +190,8 @@ export default function CloudSyncBootstrap() {
         if (!active) return;
 
         applyingCloudState = false;
+        // First login imports local data. Existing accounts restore cloud data
+        // first, then the merged snapshot is stored as the new account baseline.
         await save();
       } catch (cause) {
         applyingCloudState = false;
