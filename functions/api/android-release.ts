@@ -3,7 +3,7 @@
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
 const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
-const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-1.2.0.apk";
+const APK_BLOB_URL = "https://a47bpsm4wioeyoew.public.blob.vercel-storage.com/downloads/zenkai-1.3.0.apk";
 
 interface ReleasePayload {
   ok: true;
@@ -22,9 +22,9 @@ interface ReleasePayload {
 
 const FALLBACK: ReleasePayload = {
   ok: true,
-  versionName: "1.2.0",
-  versionCode: 5,
-  apkFileName: "zenkai-1.2.0.apk",
+  versionName: "1.3.0",
+  versionCode: 6,
+  apkFileName: "zenkai-1.3.0.apk",
   apkUrl: APK_URL,
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
