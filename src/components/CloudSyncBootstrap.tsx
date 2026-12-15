@@ -5,7 +5,7 @@ import useUserList from "@/lib/userlist";
 import useGlassPreferences from "@/lib/glassPreferences";
 import usePlayerSettings from "@/lib/playerSettings";
 import useNotifications from "@/lib/notifications";
-import { getWatchHistory, restoreWatchHistory, type WatchProgress } from "@/server/stream";
+import { getWatchHistory, restoreWatchHistory } from "@/server/stream";
 import { supabase } from "@/lib/supabaseClient";
 import { mergeCloudSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
 import { create } from "zustand";
