@@ -100,8 +100,6 @@ test("official APKs are hosted on Zenkai, not on GitHub", () => {
     FALLBACK_ANDROID_RELEASE.releasePageUrl,
     "https://zenkai-roan.vercel.app"
   );
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.2.0");
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 5);
   assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.3.0");
   assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 6);
   assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.3.0.apk");
