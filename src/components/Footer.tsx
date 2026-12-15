@@ -66,8 +66,8 @@ const Footer: React.FC<{ compact?: boolean }> = ({ compact }) => {
             </p>
           </div>
           <p className="mt-2 max-w-sm text-[12.5px] leading-relaxed text-[var(--ink-soft)]">
-            A fan project — no account, no server-side profile. Everything you track lives in this
-            browser.
+            A fan project. Sign in to sync your anime library across devices; guest data stays on this
+            device.
           </p>
         </div>
 
