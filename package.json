@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "tsc --noEmit && vite build",
     "build:single": "SINGLE_FILE=1 vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
@@ -25,8 +25,10 @@
   "dependencies": {
     "@capacitor/android": "^7",
     "@capacitor/app": "^7",
+    "@capacitor/browser": "7.0.5",
     "@capacitor/cli": "^7",
     "@capacitor/core": "^7",
+    "@supabase/supabase-js": "2.95.0",
     "clsx": "2.1.1",
     "hls.js": "^1.7.5",
     "mux.js": "^7.1.1",
