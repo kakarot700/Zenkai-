@@ -23,11 +23,11 @@ export const useCloudSyncStore = create<CloudSyncState>((set) => ({
   lastSyncedAt: null,
   error: null,
   setStatus: (status, error = null) =>
-    set({
+    set((current) => ({
       status,
       error,
-      lastSyncedAt: status === "synced" ? Date.now() : undefined,
-    }),
+      lastSyncedAt: status === "synced" ? Date.now() : current.lastSyncedAt,
+    })),
 }));
 
 function collectLocalSnapshot(): CloudSnapshot {
