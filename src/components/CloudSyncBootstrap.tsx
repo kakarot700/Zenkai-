@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { create } from "zustand";
 import useAuthStore from "@/hooks/useAuthStore";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import useUserList from "@/lib/userlist";
@@ -10,26 +9,7 @@ import { getWatchHistory, restoreWatchHistory } from "@/server/stream";
 import { supabase } from "@/lib/supabaseClient";
 import { mergeCloudSnapshot, shouldImportLocalSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
 
-type SyncStatus = "idle" | "syncing" | "synced" | "error";
-
-interface CloudSyncState {
-  status: SyncStatus;
-  lastSyncedAt: number | null;
-  error: string | null;
-  setStatus: (status: SyncStatus, error?: string | null) => void;
-}
-
-export const useCloudSyncStore = create<CloudSyncState>((set) => ({
-  status: "idle",
-  lastSyncedAt: null,
-  error: null,
-  setStatus: (status, error = null) =>
-    set((current) => ({
-      status,
-      error,
-      lastSyncedAt: status === "synced" ? Date.now() : current.lastSyncedAt,
-    })),
-}));
+import { useCloudSyncStore } from "@/hooks/useCloudSyncStore";
 
 function collectLocalSnapshot(): CloudSnapshot {
   const list = useUserList.getState();
