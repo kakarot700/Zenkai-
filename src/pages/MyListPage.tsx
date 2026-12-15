@@ -84,6 +84,7 @@ export default function MyListPage() {
       width="wide"
       action={
         <Link
+          data-tour="mylist-following"
           to="/schedule?scope=following"
           className="glass press inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-semibold text-white/90 transition hover:bg-white/20 hover:text-white"
         >
@@ -93,7 +94,7 @@ export default function MyListPage() {
       }
     >
       {/* summary panels */}
-      <section className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <section data-tour="mylist-summary" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Panel
           icon={<BsBookmarkHeartFill size={13} />}
           label="Titles"
@@ -120,7 +121,7 @@ export default function MyListPage() {
         />
       </section>
 
-      <div className="mb-6 flex flex-wrap items-center gap-2">
+      <div data-tour="mylist-tabs" className="mb-6 flex flex-wrap items-center gap-2">
         <div className="no-scrollbar min-w-0 max-w-full overflow-x-auto [mask-image:linear-gradient(to_right,black_88%,transparent)]">
           <Segmented
             className="w-max"

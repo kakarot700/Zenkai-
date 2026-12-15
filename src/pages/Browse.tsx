@@ -256,18 +256,21 @@ export default function Browse() {
         </div>
       }
     >
-      <Composer
-        value={qInput}
-        onChange={editQuery}
-        onSubmit={() => { window.clearTimeout(timer.current); if (q !== qInput) patch({ q: qInput }); }}
-        placeholder="Search by title, or pick filters below"
-        className="mb-5 max-w-2xl"
-      />
+      <div data-tour="browse-search">
+        <Composer
+          value={qInput}
+          onChange={editQuery}
+          onSubmit={() => { window.clearTimeout(timer.current); if (q !== qInput) patch({ q: qInput }); }}
+          placeholder="Search by title, or pick filters below"
+          className="mb-5 max-w-2xl"
+        />
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
         {/* filters */}
         <aside className="lg:sticky lg:top-24 lg:self-start">
           <button
+            data-tour="browse-filters-toggle"
             onClick={() => setFiltersOpen((o) => !o)}
             className="glass mb-3 flex w-full items-center justify-between rounded-[20px] px-4 py-3 text-[13px] font-semibold text-white lg:hidden"
           >
@@ -280,6 +283,7 @@ export default function Browse() {
           </button>
 
           <div
+            data-tour="browse-filters"
             className={`material-panel space-y-6 rounded-[24px] p-5 ${
               filtersOpen ? "block" : "hidden lg:block"
             }`}
@@ -301,7 +305,7 @@ export default function Browse() {
 
         {/* results */}
         <div className="min-w-0">
-          <div className="no-scrollbar mb-4 flex gap-1.5 overflow-x-auto pb-1">
+          <div data-tour="browse-sorts" className="no-scrollbar mb-4 flex gap-1.5 overflow-x-auto pb-1">
             {SORTS.map((s) => (
               <FilterPill
                 key={s.value}

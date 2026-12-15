@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { BsStars, BsX } from "react-icons/bs";
+import { BsCompass, BsStars, BsX } from "react-icons/bs";
 import {
   CONTEXTUAL_TIPS,
   markContextualTipSeen,
   shouldShowContextualTip,
   type ContextualTipId,
 } from "@/lib/onboardingLogic";
+import { useSpotlightTourStore } from "@/components/SpotlightTour";
 
 interface ContextualTipProps {
   tipId: ContextualTipId;
@@ -14,10 +15,14 @@ interface ContextualTipProps {
 
 /**
  * Small, non-blocking contextual tooltip shown once when a user visits a
- * secondary section for the first time. Disappears immediately on tap.
+ * secondary section for the first time. Disappears immediately on tap, or lets
+ * the user launch the live Driver.js Spotlight tour for that screen.
  */
 export default function ContextualTip({ tipId, className = "" }: ContextualTipProps) {
   const [visible, setVisible] = useState(false);
+  const startScreenTour = useSpotlightTourStore((s) => s.startScreenTour);
+  const activeTour = useSpotlightTourStore((s) => s.activeTour);
+  const hubOpen = useSpotlightTourStore((s) => s.hubOpen);
 
   useEffect(() => {
     setVisible(false);
@@ -32,7 +37,7 @@ export default function ContextualTip({ tipId, className = "" }: ContextualTipPr
     return () => window.clearTimeout(timer);
   }, [tipId]);
 
-  if (!visible) return null;
+  if (!visible || activeTour || hubOpen) return null;
 
   const spec = CONTEXTUAL_TIPS[tipId];
 
@@ -43,6 +48,12 @@ export default function ContextualTip({ tipId, className = "" }: ContextualTipPr
     setVisible(false);
   };
 
+  const launchTour = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    dismiss();
+    startScreenTour(tipId);
+  };
+
   return (
     <div
       data-testid={`contextual-tip-${tipId}`}
@@ -51,7 +62,7 @@ export default function ContextualTip({ tipId, className = "" }: ContextualTipPr
       <div
         role="status"
         onClick={dismiss}
-        className="glass-strong liquid-light pointer-events-auto flex max-w-[360px] cursor-pointer items-start gap-3 rounded-[20px] px-3.5 py-3 text-left shadow-[0_18px_46px_rgba(0,0,0,0.48)] ring-1 ring-white/15 transition duration-200 hover:bg-white/[0.1] animate-[zenkaiSpotlightEnter_220ms_cubic-bezier(0.22,1,0.36,1)_both]"
+        className="glass-strong liquid-light pointer-events-auto flex max-w-[380px] cursor-pointer items-start gap-3 rounded-[20px] px-3.5 py-3 text-left shadow-[0_18px_46px_rgba(0,0,0,0.48)] ring-1 ring-white/15 transition duration-200 hover:bg-white/[0.1] animate-[zenkaiSpotlightEnter_220ms_cubic-bezier(0.22,1,0.36,1)_both]"
       >
         <span
           aria-hidden="true"
@@ -66,9 +77,20 @@ export default function ContextualTip({ tipId, className = "" }: ContextualTipPr
           <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ink-soft)]">
             {spec.description}
           </p>
-          <span className="mt-1 inline-block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--accent)]/90">
-            Tap to dismiss
-          </span>
+          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={launchTour}
+              data-testid={`contextual-tip-tour-${tipId}`}
+              className="press inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/20 px-2.5 py-1 text-[10.5px] font-semibold text-[#c5deff] ring-1 ring-[var(--accent)]/35 transition hover:bg-[var(--accent)]/32 hover:text-white"
+            >
+              <BsCompass size={11} />
+              Take live tour
+            </button>
+            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/45">
+              Tap to dismiss
+            </span>
+          </div>
         </div>
         <button
           type="button"

@@ -201,6 +201,7 @@ export default function Navbar() {
               </button>
               <button
                 type="button"
+                data-tour="nav-notifications"
                 onClick={(event) =>
                   togglePopover("notifications", event.currentTarget)
                 }

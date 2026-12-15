@@ -414,15 +414,17 @@ export default function SchedulePage() {
       subtitle="Simulcast episode broadcast times converted to your local clock, plus upcoming seasonal premieres."
       width="wide"
       action={
-        <Segmented
-          label="Schedule mode"
-          segments={[
-            { id: "simulcast" as const, label: "Simulcast week" },
-            { id: "upcoming" as const, label: "Upcoming" },
-          ]}
-          value={tab}
-          onChange={switchTab}
-        />
+        <div data-tour="schedule-mode">
+          <Segmented
+            label="Schedule mode"
+            segments={[
+              { id: "simulcast" as const, label: "Simulcast week" },
+              { id: "upcoming" as const, label: "Upcoming" },
+            ]}
+            value={tab}
+            onChange={switchTab}
+          />
+        </div>
       }
     >
       {/* ── live summary panels ── */}
@@ -512,7 +514,7 @@ export default function SchedulePage() {
       {tab === "simulcast" ? (
         <>
           {/* ── 7-day rolling selector ── */}
-          <div className="schedule-day-rail mb-4">
+          <div data-tour="schedule-days" className="schedule-day-rail mb-4">
             <div
               role="tablist"
               aria-label="Broadcast days"
@@ -563,7 +565,7 @@ export default function SchedulePage() {
           </div>
 
           {/* ── scope + search controls ── */}
-          <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div data-tour="schedule-filter" className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2">
               <Segmented
                 size="sm"

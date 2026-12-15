@@ -7,6 +7,7 @@ import AndroidRuntimeBridge from "@/components/AndroidRuntimeBridge";
 import BackToTop from "@/components/BackToTop";
 import BrandIntro from "@/components/BrandIntro";
 import ContextualTip from "@/components/ContextualTip";
+import FeatureTutorialHub from "@/components/FeatureTutorialHub";
 import SpotlightTour from "@/components/SpotlightTour";
 import Navbar from "@/components/Navbar";
 import NotificationBootstrap from "@/components/NotificationBootstrap";
@@ -118,8 +119,13 @@ const RouteContextualTip = ({ ready }: { ready: boolean }) => {
   if (pathname.startsWith("/watch/")) return <ContextualTip key="watch" tipId="watch" />;
   if (pathname.startsWith("/settings")) return <ContextualTip key="settings" tipId="settings" />;
   if (pathname.startsWith("/schedule")) return <ContextualTip key="schedule" tipId="schedule" />;
+  if (pathname.startsWith("/seasons")) return <ContextualTip key="seasons" tipId="seasons" />;
   if (pathname.startsWith("/mylist")) return <ContextualTip key="mylist" tipId="mylist" />;
+  if (pathname.startsWith("/anime/")) return <ContextualTip key="anime" tipId="anime" />;
   if (pathname.startsWith("/browse")) return <ContextualTip key="browse" tipId="browse" />;
+  if (pathname.startsWith("/account")) return <ContextualTip key="account" tipId="account" />;
+  if (pathname.startsWith("/history")) return <ContextualTip key="history" tipId="history" />;
+  if (pathname.startsWith("/stats")) return <ContextualTip key="stats" tipId="stats" />;
   return null;
 };
 
@@ -192,6 +198,7 @@ export default function App() {
     <HashRouter>
       <BrandIntro onComplete={() => setIntroDone(true)} />
       <SpotlightTour ready={introDone} />
+      <FeatureTutorialHub />
       <RouteContextualTip ready={introDone} />
       <LiquidGlassSystem />
       <SceneBackdrop />

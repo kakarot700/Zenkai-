@@ -479,7 +479,7 @@ export default function AnimeDetail() {
                 </div>
               )}
 
-              <div className="mt-5 flex flex-wrap items-center gap-2.5 pb-0.5">
+              <div data-tour="anime-actions" className="mt-5 flex flex-wrap items-center gap-2.5 pb-0.5">
                 {progress ? (
                   <BlackPill onClick={() => startWatching(progress.ep, progress.lang)}>
                     <BsFillPlayFill size={14} />
@@ -564,6 +564,7 @@ export default function AnimeDetail() {
 
             {/* Playable Episodes (hidden only when unreleased with 0 episodes, where Premiere card leads) */}
             {(!isUnreleased || episodeList.length > 0) && (
+              <div data-tour="anime-episodes">
               <Card
                 title="Episodes"
                 meta={
@@ -687,6 +688,7 @@ export default function AnimeDetail() {
                   </>
                 )}
               </Card>
+              </div>
             )}
 
             {/* Seasons, Sequels, Movies & Upcoming Franchise Entries */}
@@ -743,7 +745,9 @@ export default function AnimeDetail() {
                 </IconBadge>
               }
             >
-              <TrackingPanel id={watchKeyId} tone="light" />
+              <div data-tour="anime-tracking">
+                <TrackingPanel id={watchKeyId} tone="light" />
+              </div>
             </Card>
 
             <Card

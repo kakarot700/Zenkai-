@@ -954,7 +954,7 @@ button:hover > .zenkai-logo .zenkai-logo__caustic {
 }
 
 .zenkai-route-in {
-  animation: zenkai-route-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: zenkai-route-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 @keyframes zenkai-caustic-sweep {

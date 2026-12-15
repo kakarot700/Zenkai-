@@ -61,6 +61,7 @@ export default function HistoryPage() {
         ) : undefined
       }
     >
+      <div data-tour="history-content">
       {items.length === 0 ? (
         <EmptyState
           title="Nothing watched yet"
@@ -147,6 +148,7 @@ export default function HistoryPage() {
           </p>
         </Card>
       )}
+      </div>
     </PageShell>
   );
 }

@@ -160,6 +160,7 @@ export default function StatsPage() {
       width="wide"
       action={
         <Link
+          data-tour="stats-mylist"
           to="/mylist"
           className="glass press inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 transition hover:bg-white/20"
         >
@@ -167,6 +168,7 @@ export default function StatsPage() {
         </Link>
       }
     >
+      <div data-tour="stats-overview">
       {isEmpty ? (
         <EmptyState
           title="No data yet"
@@ -353,6 +355,7 @@ export default function StatsPage() {
           </div>
         </>
       )}
+      </div>
     </PageShell>
   );
 }

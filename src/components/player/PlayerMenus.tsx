@@ -14,14 +14,17 @@ import {
   BsArrowRepeat,
   BsAspectRatio,
   BsBarChartLine,
+  BsBrightnessAltHigh,
   BsCamera,
   BsCheck2,
   BsGear,
   BsKeyboard,
+  BsListUl,
   BsMoonStars,
   BsPalette,
   BsPinAngle,
   BsPinAngleFill,
+  BsPip,
   BsSkipBackwardFill,
   BsSkipForwardFill,
   BsSoundwave,
@@ -31,8 +34,16 @@ import {
 } from "react-icons/bs";
 import { DIRECT_ENGINE_CHOICES } from "@/lib/directStream";
 import { SUBTITLE_PRESETS, type SubtitleSettings } from "@/lib/playerSettings";
+import { formatClock } from "@/lib/clip";
+import {
+  MAX_PLAYBACK_SPEED,
+  MIN_PLAYBACK_SPEED,
+  clampPlaybackSpeed,
+  formatPlaybackSpeed,
+  type PlayerChapter,
+} from "@/lib/youtubePlayerLogic";
 
-export type ActiveMenu = null | "cc" | "quality" | "speed" | "servers" | "tools";
+export type ActiveMenu = null | "cc" | "quality" | "speed" | "servers" | "tools" | "chapters";
 export type VideoFitMode = "contain" | "cover" | "fill";
 export type SleepTimerOption = "off" | "ep" | 15 | 30 | 60;
 export type CinemaColorProfile = "standard" | "vivid" | "cinema" | "night";
@@ -74,7 +85,22 @@ export interface PlayerMenusProps {
   onChooseQuality: (levelIndex: number) => void;
   speed: number;
   speedSteps: readonly number[];
-  onChooseSpeed: (speed: number) => void;
+  onChooseSpeed: (speed: number, keepOpen?: boolean) => void;
+  // Chapters
+  chapters?: readonly PlayerChapter[];
+  activeChapterId?: string | null;
+  onJumpToChapter?: (sec: number) => void;
+  // YouTube features
+  loopVideo: boolean;
+  onToggleLoopVideo: () => void;
+  ambientMode: boolean;
+  onToggleAmbientMode: () => void;
+  stableVolume: boolean;
+  onToggleStableVolume: () => void;
+  isTheater?: boolean;
+  onToggleTheater?: () => void;
+  isMiniplayer?: boolean;
+  onToggleMiniplayer?: () => void;
   // Advanced tools
   audioBoost: 1 | 1.5 | 2;
   onChangeAudioBoost: (boost: 1 | 1.5 | 2) => void;
@@ -118,7 +144,8 @@ const MENU_TITLE: Record<Exclude<ActiveMenu, null>, string> = {
   servers: "Ad-Free Direct Engines",
   quality: "Video Quality",
   speed: "Playback Speed",
-  tools: "Player Tools",
+  chapters: "Chapters",
+  tools: "Player Settings",
 };
 
 export default function PlayerMenus(props: PlayerMenusProps) {
@@ -382,26 +409,81 @@ export default function PlayerMenus(props: PlayerMenusProps) {
       )}
 
       {menu === "speed" && (
+        <div className="space-y-2.5">
+          {/* YouTube Custom Speed Fine Slider (0.05x steps) */}
+          <div className="rounded-xl bg-white/[0.06] px-3 py-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
+              <span className="font-semibold text-white/75">Custom speed</span>
+              <span className="tnum font-bold text-[var(--accent)]">
+                {formatPlaybackSpeed(props.speed)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={MIN_PLAYBACK_SPEED}
+              max={MAX_PLAYBACK_SPEED}
+              step={0.05}
+              value={props.speed}
+              aria-label="Custom playback speed"
+              onChange={(e) => props.onChooseSpeed(clampPlaybackSpeed(Number(e.target.value)), true)}
+              className="h-1.5 w-full cursor-pointer accent-[var(--accent)]"
+            />
+            <div className="mt-1 flex justify-between text-[10px] text-white/45 tnum">
+              <span>0.25×</span>
+              <span>1×</span>
+              <span>2×</span>
+            </div>
+          </div>
+
+          <div className="max-h-52 space-y-0.5 overflow-y-auto pr-0.5">
+            {props.speedSteps.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => props.onChooseSpeed(s)}
+                className={`flex min-h-[38px] w-full items-center justify-between rounded-xl px-3 py-1.5 text-left text-[13px] transition hover:bg-white/10 ${
+                  Math.abs(props.speed - s) < 0.01
+                    ? "bg-white/14 font-semibold text-[var(--accent)]"
+                    : "text-white"
+                }`}
+              >
+                <span className="tnum">{s === 1 ? "Normal (1×)" : `${s}×`}</span>
+                {Math.abs(props.speed - s) < 0.01 && <BsCheck2 size={15} />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {menu === "chapters" && props.chapters && props.chapters.length > 0 && (
         <div className="space-y-1">
-          {props.speedSteps.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => props.onChooseSpeed(s)}
-              className={`flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] transition hover:bg-white/10 ${
-                props.speed === s ? "bg-white/14 font-semibold text-[var(--accent)]" : "text-white"
-              }`}
-            >
-              <span className="tnum">{s === 1 ? "Normal (1×)" : `${s}×`}</span>
-              {props.speed === s && <BsCheck2 size={15} />}
-            </button>
-          ))}
+          {props.chapters.map((ch) => {
+            const active = props.activeChapterId === ch.id;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => {
+                  props.onJumpToChapter?.(ch.start);
+                  onClose();
+                }}
+                className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-white/10 ${
+                  active ? "bg-white/14 text-[var(--accent)]" : "text-white"
+                }`}
+              >
+                <span className="min-w-0 truncate text-[13px] font-semibold">{ch.label}</span>
+                <span className="tnum shrink-0 font-mono text-[11px] text-white/60">
+                  {formatClock(ch.start)}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
 
       {menu === "tools" && (
         <div className="space-y-3.5">
-          {/* Quick quality & speed shortcuts on mobile */}
+          {/* Quick quality, speed, & chapters shortcuts */}
           <div className="grid grid-cols-2 gap-2">
             {props.levels.length > 0 && (
               <button
@@ -428,9 +510,107 @@ export default function PlayerMenus(props: PlayerMenusProps) {
                 <BsSpeedometer2 size={13} className="text-white/70" />
                 Speed
               </span>
-              <span className="tnum text-[var(--accent)]">{props.speed}×</span>
+              <span className="tnum text-[var(--accent)]">{formatPlaybackSpeed(props.speed)}</span>
+            </button>
+            {props.chapters && props.chapters.length > 0 && (
+              <button
+                type="button"
+                onClick={() => props.onSelectMenu("chapters")}
+                className="press col-span-2 flex min-h-[40px] items-center justify-between rounded-xl bg-white/[0.08] px-3 py-2 text-left text-[12.5px] font-semibold text-white hover:bg-white/14"
+              >
+                <span className="flex items-center gap-1.5">
+                  <BsListUl size={14} className="text-[var(--accent)]" />
+                  Chapters
+                </span>
+                <span className="text-[11.5px] text-white/60">{props.chapters.length} sections</span>
+              </button>
+            )}
+          </div>
+
+          {/* YouTube Playback Toggles: Stable Volume, Ambient Mode, Loop Video */}
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={props.onToggleStableVolume}
+              aria-pressed={props.stableVolume}
+              className={`press flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-[11px] font-semibold transition ${
+                props.stableVolume
+                  ? "bg-[var(--accent)]/22 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                  : "bg-white/[0.08] text-white/85 hover:bg-white/15"
+              }`}
+            >
+              <BsSoundwave size={13} />
+              <span>Stable Vol</span>
+            </button>
+            <button
+              type="button"
+              onClick={props.onToggleAmbientMode}
+              aria-pressed={props.ambientMode}
+              className={`press flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-[11px] font-semibold transition ${
+                props.ambientMode
+                  ? "bg-[var(--accent)]/22 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                  : "bg-white/[0.08] text-white/85 hover:bg-white/15"
+              }`}
+            >
+              <BsBrightnessAltHigh size={14} />
+              <span>Ambient</span>
+            </button>
+            <button
+              type="button"
+              onClick={props.onToggleLoopVideo}
+              aria-pressed={props.loopVideo}
+              className={`press flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-[11px] font-semibold transition ${
+                props.loopVideo
+                  ? "bg-[var(--accent)]/22 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                  : "bg-white/[0.08] text-white/85 hover:bg-white/15"
+              }`}
+            >
+              <BsArrowRepeat size={14} />
+              <span>Loop</span>
             </button>
           </div>
+
+          {/* Theater Mode & Miniplayer quick switches (great on mobile too) */}
+          {(props.onToggleTheater || props.onToggleMiniplayer) && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {props.onToggleTheater && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    props.onToggleTheater?.();
+                    onClose();
+                  }}
+                  aria-pressed={Boolean(props.isTheater)}
+                  className={`press flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold transition ${
+                    props.isTheater
+                      ? "bg-[var(--accent)]/22 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                      : "bg-white/[0.08] text-white/85 hover:bg-white/15"
+                  }`}
+                >
+                  <BsAspectRatio size={13} />
+                  <span>Theater (T)</span>
+                </button>
+              )}
+              {props.onToggleMiniplayer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    props.onToggleMiniplayer?.();
+                    onClose();
+                  }}
+                  aria-pressed={Boolean(props.isMiniplayer)}
+                  className={`press flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-[11.5px] font-semibold transition ${
+                    props.isMiniplayer
+                      ? "bg-[var(--accent)]/22 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                      : "bg-white/[0.08] text-white/85 hover:bg-white/15"
+                  }`}
+                >
+                  <BsPip size={12} />
+                  <span>Miniplayer (I)</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Audio Volume Boost */}
           <div>
@@ -658,7 +838,7 @@ export default function PlayerMenus(props: PlayerMenusProps) {
               }`}
             >
               <BsBarChartLine size={13} />
-              Stream Stats
+              Stats for nerds
             </button>
             <button
               type="button"
@@ -717,12 +897,14 @@ export default function PlayerMenus(props: PlayerMenusProps) {
   // Desktop (>=640px): Crisp anchored glass popover above the bottom control bar
   const widthClass =
     menu === "tools"
-      ? "w-[310px]"
+      ? "w-[320px]"
       : menu === "cc"
         ? "w-[295px]"
-        : menu === "servers"
+        : menu === "servers" || menu === "chapters"
           ? "w-[270px]"
-          : "w-[190px]";
+          : menu === "speed"
+            ? "w-[235px]"
+            : "w-[190px]";
 
   return (
     <div

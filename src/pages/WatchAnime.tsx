@@ -48,6 +48,7 @@ import {
 } from "@/lib/directStream";
 import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
 import usePlayerSettings, { episodeResumeKey, getResumeTime } from "@/lib/playerSettings";
+import { parseTimestampParam } from "@/lib/youtubePlayerLogic";
 import { usePlaybackSource } from "@/hooks/usePlaybackSource";
 import useUserList from "@/lib/userlist";
 import { stripHtml } from "@/utils/text";
@@ -92,6 +93,7 @@ export default function WatchAnime() {
   const [show, setShow] = useState<ShowDetail | null>(initialShow);
   const [error, setError] = useState(false);
   const [theater, setTheater] = useState(false);
+  const [miniplayer, setMiniplayer] = useState(false);
   const [lightsOff, setLightsOff] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   /* No Fullscreen API on iOS Safari or inside some in-app browsers, so the
@@ -114,6 +116,7 @@ export default function WatchAnime() {
   const upNextSeconds = usePlayerSettings((s) => s.playback.upNextSeconds);
   const prefetchNext = usePlayerSettings((s) => s.playback.prefetchNext);
   const ambientGlow = usePlayerSettings((s) => s.performance.ambientGlow);
+  const setPerformance = usePlayerSettings((s) => s.setPerformance);
   const liteGlass = usePlayerSettings((s) => s.performance.liteGlass);
   const upNextMs = upNextSeconds * 1000 || UP_NEXT_MS;
   const androidShield = isCapacitorAndroid(
@@ -141,6 +144,8 @@ export default function WatchAnime() {
   const endedPlayback = useRef<string | null>(null);
   /** Live playback second for the current (show, episode), preserved across server & SUB<->DUB switches. */
   const livePlaybackRef = useRef<{ epKey: string; sec: number }>({ epKey: "", sec: 0 });
+  /** Tracks which episode already consumed a `?t=` deep-link start timestamp. */
+  const consumedTimestampRef = useRef<string | null>(null);
   /** the source in use last render, so an automatic move can be explained */
   const fromSource = useRef<string | null>(null);
   /** the iframe URL whose document actually loaded */
@@ -218,6 +223,7 @@ export default function WatchAnime() {
 
   const epParam = Number(searchParams.get("ep") ?? epRoute ?? "1");
   const requestedEp = Number.isFinite(epParam) ? epParam : 1;
+  const urlStartSec = useMemo(() => parseTimestampParam(searchParams.get("t")), [searchParams]);
   const lang = availableLanguage(show?.episodes, searchParams.get("lang") ?? defaultLang);
   useEffect(() => {
     // Eagerly warm hls.js in parallel with show & stream discovery.
@@ -417,14 +423,21 @@ export default function WatchAnime() {
         loadedUrl.current = attemptKeyRef.current;
         activeStreamKeyRef.current = nativeMetaKey;
         const epKey = episodeResumeKey(catalogId, streamEp);
-        const preservedSec =
-          livePlaybackRef.current.epKey === epKey && livePlaybackRef.current.sec > 1
-            ? livePlaybackRef.current.sec
-            : getResumeTime(epKey);
+        let startSec = 0;
+        if (urlStartSec && urlStartSec > 0 && consumedTimestampRef.current !== epKey) {
+          consumedTimestampRef.current = epKey;
+          startSec = urlStartSec;
+        } else {
+          const preservedSec =
+            livePlaybackRef.current.epKey === epKey && livePlaybackRef.current.sec > 1
+              ? livePlaybackRef.current.sec
+              : getResumeTime(epKey);
+          startSec = preservedSec > 1 ? preservedSec : 0;
+        }
         setNative({
           key: nativeMetaKey,
           stream: winner,
-          resumeAt: preservedSec > 1 ? preservedSec : 0,
+          resumeAt: startSec,
         });
       })
       .catch(() => {
@@ -449,6 +462,7 @@ export default function WatchAnime() {
     failedDirectIds,
     directRetry,
     parallelRace,
+    urlStartSec,
     NATIVE_RACE_DEADLINE,
   ]);
 
@@ -593,29 +607,33 @@ export default function WatchAnime() {
     push(`${getServer(previous).label} had no playback here — switched to ${getServer(activeId).label}`, "info");
   }, [activeId, mode, push]);
 
-  /* Episodes without leaving the page: N/P. Deliberately not the arrow keys —
-     inside the embedded player those mean "seek", and having the same key
-     change episode when focus sits outside the iframe is a nasty surprise. */
+  /* Episodes without leaving the page: N/P, plus T/I when NativePlayer isn't
+     already handling keyboard shortcuts on window. */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, [contenteditable=true], dialog[open]")) return;
       const key = event.key.toLowerCase();
-      if (key === "n" && next) {
+      if (key === "n" && !event.shiftKey && next) {
         event.preventDefault();
         setEp(next, lang);
-      } else if (key === "p" && prev) {
+      } else if (key === "p" && !event.shiftKey && prev) {
         event.preventDefault();
         setEp(prev, lang);
-      } else if (key === "t") {
+      } else if (!nativeActive && key === "t") {
         event.preventDefault();
+        setMiniplayer(false);
         setTheater((value) => !value);
+      } else if (!nativeActive && key === "i" && !immersed) {
+        event.preventDefault();
+        setTheater(false);
+        setMiniplayer((value) => !value);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [next, prev, lang, setEp]);
+  }, [next, prev, lang, setEp, nativeActive, immersed]);
 
   /* The countdown behind the "Up next" card. Cleared by dismissal, by the
      timer itself, and by any episode change, so a stale card can never fire. */
@@ -636,20 +654,21 @@ export default function WatchAnime() {
     setUpNext(null);
   }, [ep, lang]);
 
-  /* Escape unwinds the most recent thing first: the up-next offer, then the
-     two immersive modes. Closing a sheet is handled by the dialog itself. */
+  /* Escape unwinds the most recent thing first: the up-next offer, then miniplayer,
+     then the two immersive modes. Closing a sheet is handled by the dialog itself. */
   useEffect(() => {
-    if (!theater && !lightsOff && upNext == null) return;
+    if (!theater && !miniplayer && !lightsOff && upNext == null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || document.fullscreenElement) return;
       if (document.querySelector("dialog[open]")) return;
       if (upNext != null) setUpNext(null);
+      else if (miniplayer) setMiniplayer(false);
       else if (theater) setTheater(false);
       else setLightsOff(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [theater, lightsOff, upNext]);
+  }, [theater, miniplayer, lightsOff, upNext]);
 
   /** Synopsis as plain text — cached responses may still hold raw HTML. */
   const description = useMemo(() => stripHtml(show?.description), [show]);
@@ -657,7 +676,7 @@ export default function WatchAnime() {
   const hasBothTracks = Boolean(show && show.episodes.sub.length && show.episodes.dub.length);
 
   const transport = (
-    <div className="mt-3 flex items-stretch gap-2">
+    <div data-tour="watch-transport" className="mt-3 flex items-stretch gap-2">
       <div className="glass watch-transport">
         <button
           type="button"
@@ -780,6 +799,7 @@ export default function WatchAnime() {
           {available !== null && (
             <button
               type="button"
+              data-tour="watch-download"
               onClick={() => setDownload(true)}
               aria-label="Download episode MP4"
               title="Download episode MP4"
@@ -791,6 +811,7 @@ export default function WatchAnime() {
           <button
             ref={menuButtonRef}
             type="button"
+            data-tour="watch-options"
             onClick={() => setMenu((open) => !open)}
             aria-label="Playback options"
             aria-haspopup="dialog"
@@ -825,17 +846,64 @@ export default function WatchAnime() {
           </div>
         )}
         {/* ── the screen ─────────────────────────────────── */}
+        {miniplayer && !immersed && (
+          <div
+            data-testid="miniplayer-stage-placeholder"
+            className="glass flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[20px] px-6 text-center md:rounded-[26px]"
+          >
+            <p className="text-[13.5px] font-semibold text-white">
+              Playing in Miniplayer
+            </p>
+            <p className="max-w-[300px] text-[12px] text-white/55">
+              Keep browsing episodes and show details below while playback stays pinned in the corner.
+            </p>
+            <button
+              type="button"
+              onClick={() => setMiniplayer(false)}
+              className="glass liquid-primary press rounded-full px-4 py-2 text-[12.5px] font-semibold text-white"
+            >
+              Expand player
+            </button>
+          </div>
+        )}
         <div
           ref={playerWrapRef}
+          data-tour="watch-player"
           data-native-cursor
-          className={`watch-player relative overflow-hidden bg-black ring-1 ring-white/12 ${
+          data-miniplayer={miniplayer && !immersed ? "true" : undefined}
+          className={`watch-player overflow-hidden bg-black ring-1 ring-white/15 ${
             rotated ? "watch-player--landscape" : ""
           } ${
-            theater
-              ? "h-[min(88dvh,calc(100dvh-6.5rem))] rounded-[22px]"
-              : "watch-player--screen aspect-video rounded-[20px] md:rounded-[26px]"
+            miniplayer && !immersed
+              ? "fixed bottom-4 right-4 z-50 aspect-video w-[min(360px,calc(100vw-24px))] rounded-[18px] shadow-[0_24px_60px_rgba(0,0,0,0.72)]"
+              : theater
+                ? "relative h-[min(88dvh,calc(100dvh-6.5rem))] rounded-[22px]"
+                : "watch-player--screen relative aspect-video rounded-[20px] md:rounded-[26px]"
           }`}
         >
+          {miniplayer && !immersed && (
+            <div className="absolute right-2 top-2 z-[60] flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setMiniplayer(false)}
+                aria-label="Expand miniplayer"
+                title="Expand player (I)"
+                className="flex h-7 items-center gap-1 rounded-full bg-black/75 px-2.5 text-[11px] font-semibold text-white backdrop-blur-md transition hover:bg-black/90"
+              >
+                <AiOutlineFullscreen size={12} />
+                <span>Expand</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMiniplayer(false)}
+                aria-label="Close miniplayer"
+                title="Close miniplayer"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-md transition hover:bg-black/90"
+              >
+                <BsX size={15} />
+              </button>
+            </div>
+          )}
           {show && !error && scanning && !nativeActive && !nativePending && (
             <div className="absolute inset-0 overflow-hidden">
               {(show.banner || show.thumbnail) && (
@@ -945,6 +1013,26 @@ export default function WatchAnime() {
               }}
               isFullscreen={immersed}
               onToggleFullscreen={() => void toggleFullscreen()}
+              isTheater={theater}
+              onToggleTheater={() => {
+                setMiniplayer(false);
+                setTheater((v) => !v);
+              }}
+              isMiniplayer={miniplayer}
+              onToggleMiniplayer={() => {
+                setTheater(false);
+                setMiniplayer((v) => !v);
+              }}
+              autoNext={autoNext}
+              onToggleAutoNext={() =>
+                setAutoNext((v) => {
+                  const nextVal = !v;
+                  saveAutoNext(nextVal);
+                  return nextVal;
+                })
+              }
+              ambientMode={ambientGlow}
+              onToggleAmbientMode={() => setPerformance({ ambientGlow: !ambientGlow })}
               hasPrev={prev !== null}
               hasNext={next !== null}
               onPrevEpisode={prev !== null ? () => setEp(prev, lang) : undefined}
@@ -1448,12 +1536,24 @@ export default function WatchAnime() {
           <MenuRow
             icon={<PlayModeGlyph on={theater} />}
             label="Theater mode"
-            hint="Fill the screen, hide the page"
+            hint="Fill the screen, hide the page (T)"
             onClick={() => {
+              setMiniplayer(false);
               setTheater((value) => !value);
               setMenu(false);
             }}
             control={<span className="tnum text-[11px] font-semibold text-[var(--ink-faint)]">{theater ? "On" : "Off"}</span>}
+          />
+          <MenuRow
+            icon={<BsPlayBtn size={13} />}
+            label="Miniplayer"
+            hint="Float video in corner while browsing episodes (I)"
+            onClick={() => {
+              setTheater(false);
+              setMiniplayer((value) => !value);
+              setMenu(false);
+            }}
+            control={<span className="tnum text-[11px] font-semibold text-[var(--ink-faint)]">{miniplayer ? "On" : "Off"}</span>}
           />
           <MenuRow
             icon={lightsOff ? <BsSunFill size={13} /> : <BsMoonStarsFill size={13} />}

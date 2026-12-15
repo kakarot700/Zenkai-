@@ -98,6 +98,7 @@ export default function SettingsPage() {
   const navigate = useNavigate();
   const push = useToasts((s) => s.push);
   const requestReplayTour = useSpotlightTourStore((s) => s.requestReplay);
+  const setHubOpen = useSpotlightTourStore((s) => s.setHubOpen);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const subtitles = usePlayerSettings((s) => s.subtitles);
@@ -979,6 +980,15 @@ export default function SettingsPage() {
                   >
                     <BsCompass size={12} />
                     Replay Tutorial
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-open-tutorial-hub"
+                    onClick={() => setHubOpen(true)}
+                    className="press inline-flex items-center gap-2 rounded-full bg-[var(--accent)]/20 px-3.5 py-2 text-[12px] font-semibold text-[#cfe3ff] ring-1 ring-[var(--accent)]/35 transition hover:bg-[var(--accent)]/32 hover:text-white"
+                  >
+                    <BsCompass size={12} />
+                    All Feature Tutorials
                   </button>
                 </div>
               </SettingField>

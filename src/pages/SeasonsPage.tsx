@@ -253,6 +253,7 @@ export default function SeasonsPage() {
       action={
         <div className="flex flex-wrap items-center gap-2">
           <Link
+            data-tour="seasons-schedule"
             to="/schedule?tab=upcoming"
             className="glass press inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold text-white/90 transition hover:bg-white/20 hover:text-white"
           >
@@ -278,7 +279,7 @@ export default function SeasonsPage() {
     >
       <div className="mb-6 space-y-3">
         {/* Quick jump pills for current & upcoming seasons */}
-        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+        <div data-tour="seasons-quick" className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
           {quickSeasons.map((qs) => {
             const active = qs.season === season && qs.year === year;
             return (
@@ -301,13 +302,14 @@ export default function SeasonsPage() {
           })}
         </div>
 
-        <Segmented
-          segments={SEASONS.map((s) => ({ id: s, label: s }))}
-          value={season}
-          onChange={(s) => pick(s, year)}
-        />
+        <div data-tour="seasons-picker" className="space-y-3">
+          <Segmented
+            segments={SEASONS.map((s) => ({ id: s, label: s }))}
+            value={season}
+            onChange={(s) => pick(s, year)}
+          />
 
-        <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+          <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
           {YEARS.map((y) => (
             <button
               key={y}
@@ -321,6 +323,7 @@ export default function SeasonsPage() {
               {y}
             </button>
           ))}
+        </div>
         </div>
       </div>
 

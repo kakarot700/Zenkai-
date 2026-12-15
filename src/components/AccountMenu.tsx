@@ -1,8 +1,9 @@
 import { Link } from "react-router-dom";
-import { BsBookmarkHeartFill, BsClockHistory, BsGear, BsGraphUpArrow } from "react-icons/bs";
+import { BsBookmarkHeartFill, BsClockHistory, BsCompass, BsGear, BsGraphUpArrow } from "react-icons/bs";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import useAuthStore from "@/hooks/useAuthStore";
 import useFocusTrap from "@/hooks/useFocusTrap";
+import { useSpotlightTourStore } from "@/components/SpotlightTour";
 import ProfileAvatar from "./ProfileAvatar";
 import PWAInstallButton from "./PWAInstallButton";
 
@@ -25,6 +26,7 @@ const LINKS = [
 const AccountMenu: React.FC<AccountMenuProps> = ({ visable, onClose }) => {
   const { data } = useCurrentUser();
   const user = useAuthStore((state) => state.user);
+  const setHubOpen = useSpotlightTourStore((s) => s.setHubOpen);
   const accountName = typeof user?.user_metadata?.display_name === "string" && user.user_metadata.display_name.trim()
     ? user.user_metadata.display_name.trim()
     : user?.email ?? data.name;
@@ -58,12 +60,27 @@ const AccountMenu: React.FC<AccountMenuProps> = ({ visable, onClose }) => {
           <Link
             key={l.to}
             to={l.to}
+            onClick={onClose}
             className="flex items-center gap-2.5 rounded-xl px-2 py-2 text-[13px] font-medium text-[var(--ink)] transition hover:bg-white/[0.05]"
           >
             <span className="text-[var(--ink-soft)]">{l.icon}</span>
             {l.label}
           </Link>
         ))}
+        <button
+          type="button"
+          data-testid="open-tutorial-hub-btn"
+          onClick={() => {
+            onClose?.();
+            setHubOpen(true);
+          }}
+          className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left text-[13px] font-medium text-[var(--ink)] transition hover:bg-white/[0.05]"
+        >
+          <span className="text-[var(--accent)]">
+            <BsCompass size={13} />
+          </span>
+          All Feature Tutorials
+        </button>
         <div onClick={onClose}>
           <PWAInstallButton variant="menu" />
         </div>

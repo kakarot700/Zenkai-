@@ -155,7 +155,7 @@ export default function AccountPage() {
         <BsArrowLeft size={14} /> Back to Zenkai
       </Link>
 
-      <section className="glass-strong liquid-light overflow-hidden rounded-[28px] border border-white/10 p-5 shadow-2xl sm:p-8">
+      <section data-tour="account-card" className="glass-strong liquid-light overflow-hidden rounded-[28px] border border-white/10 p-5 shadow-2xl sm:p-8">
         <div className="mb-6">
           <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.22em] text-[var(--accent)]">
             Zenkai account
