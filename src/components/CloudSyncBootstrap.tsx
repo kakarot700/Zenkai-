@@ -204,6 +204,7 @@ export default function CloudSyncBootstrap() {
     void bootstrap();
 
     const unsubscribe = [
+      useCurrentUser.subscribe(scheduleSave),
       useUserList.subscribe(scheduleSave),
       useGlassPreferences.subscribe(scheduleSave),
       usePlayerSettings.subscribe(scheduleSave),
