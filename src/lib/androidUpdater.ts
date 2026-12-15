@@ -42,8 +42,8 @@ export const BUNDLED_ANDROID_VERSION: InstalledAndroidVersion = {
 };
 
 export const FALLBACK_ANDROID_RELEASE: AndroidReleaseInfo = {
-  versionName: "1.2.0",
-  versionCode: 5,
+  versionName: "1.3.0",
+  versionCode: 6,
   apkFileName: "zenkai-1.3.0.apk",
   apkUrl: "https://zenkai-roan.vercel.app/api/android-release?download=1",
   downloadUrl: "/api/android-release?download=1",
