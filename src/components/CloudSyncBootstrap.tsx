@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import useAuthStore from "@/hooks/useAuthStore";
+import useCurrentUser from "@/hooks/useCurrentUser";
 import useUserList from "@/lib/userlist";
 import useGlassPreferences from "@/lib/glassPreferences";
 import usePlayerSettings from "@/lib/playerSettings";
@@ -37,6 +38,7 @@ function collectLocalSnapshot(): CloudSnapshot {
   const notifications = useNotifications.getState();
 
   return {
+    profile: { favoriteIds: useCurrentUser.getState().data.favoriteIds },
     userlist: {
       entries: list.entries,
       watched: list.watched,
@@ -70,6 +72,7 @@ function collectLocalSnapshot(): CloudSnapshot {
 }
 
 function applyCloudSnapshot(snapshot: CloudSnapshot) {
+  useCurrentUser.getState().setFavorites(snapshot.profile?.favoriteIds ?? []);
   useUserList.setState(snapshot.userlist as Parameters<typeof useUserList.setState>[0]);
   if (snapshot.glass) {
     useGlassPreferences.setState({
