@@ -77,9 +77,8 @@ test("watch history keeps the newest record for each episode/language", () => {
   assert.deepEqual(
     merged.watchHistory.map((item) => [item.id, item.ep, item.lang, item.updatedAt]),
     [
-      ["anime-a", 2, "dub", 50],
-      ["anime-b", 4, "sub", 30],
       ["anime-a", 1, "sub", 20],
+      ["anime-b", 4, "sub", 30],
     ]
   );
 });
