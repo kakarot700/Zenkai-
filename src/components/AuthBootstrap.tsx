@@ -1,6 +1,36 @@
 import { useEffect } from "react";
+import { App } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
+import { Capacitor } from "@capacitor/core";
 import { supabase } from "@/lib/supabaseClient";
 import useAuthStore from "@/hooks/useAuthStore";
+
+async function acceptNativeAuthUrl(url: string): Promise<void> {
+  if (!supabase || !url.startsWith("zenkai://login-callback")) return;
+
+  const callback = new URL(url);
+  const providerError = callback.searchParams.get("error_description");
+  if (providerError) {
+    useAuthStore.getState().setAuthError(providerError);
+    return;
+  }
+
+  const code = callback.searchParams.get("code");
+  if (!code) return;
+
+  try {
+    await Browser.close();
+  } catch {
+    // Android may already have dismissed the Custom Tab.
+  }
+
+  const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+  if (error) {
+    useAuthStore.getState().setAuthError(error.message);
+    return;
+  }
+  useAuthStore.getState().setSession(data.session);
+}
 
 export default function AuthBootstrap() {
   const setSession = useAuthStore((state) => state.setSession);
@@ -15,8 +45,13 @@ export default function AuthBootstrap() {
     let active = true;
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (active) setSession(session);
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      setSession(session);
+      if (event === "PASSWORD_RECOVERY") {
+        useAuthStore.getState().setRecoveryMode(true);
+        if (typeof window !== "undefined") window.location.hash = "/account";
+      }
     });
 
     void supabase.auth.getSession().then(({ data, error }) => {
@@ -26,9 +61,25 @@ export default function AuthBootstrap() {
       setReady(true);
     });
 
+    let appUrlListener: { remove: () => Promise<void> } | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void App.addListener("appUrlOpen", ({ url }) => {
+        void acceptNativeAuthUrl(url);
+      }).then((handle) => {
+        if (active) appUrlListener = handle;
+        else void handle.remove();
+      });
+
+      void App.getLaunchUrl().then((launch) => {
+        if (active && launch?.url) return acceptNativeAuthUrl(launch.url);
+        return undefined;
+      });
+    }
+
     return () => {
       active = false;
       subscription.unsubscribe();
+      if (appUrlListener) void appUrlListener.remove();
     };
   }, [setReady, setSession]);
 
