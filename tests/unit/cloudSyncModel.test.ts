@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeCloudSnapshot, type CloudSnapshot } from "../../src/lib/cloudSyncModel";
+import { mergeCloudSnapshot, shouldImportLocalSnapshot, type CloudSnapshot, type CloudWatchProgress } from "../../src/lib/cloudSyncModel";
 
 const snapshot = (overrides: Partial<CloudSnapshot> = {}): CloudSnapshot => ({
   userlist: {
@@ -16,6 +16,18 @@ const snapshot = (overrides: Partial<CloudSnapshot> = {}): CloudSnapshot => ({
   ...overrides,
 });
 
+const progress = (overrides: Partial<CloudWatchProgress>): CloudWatchProgress => ({
+  id: "anime-a",
+  malId: null,
+  title: "Test anime",
+  poster: null,
+  ep: 1,
+  lang: "sub",
+  updatedAt: 0,
+  ...overrides,
+});
+
+
 test("first sign-in keeps the guest library and history", () => {
   const guest = snapshot({
     userlist: {
@@ -23,7 +35,7 @@ test("first sign-in keeps the guest library and history", () => {
       watched: { "anime-a:sub": [1, 2] },
       events: [10],
     },
-    watchHistory: [{ id: "anime-a", ep: 2, lang: "sub", updatedAt: 20 }],
+    watchHistory: [progress({ id: "anime-a", ep: 2, lang: "sub", updatedAt: 20 })],
   });
 
   const merged = mergeCloudSnapshot(guest, null);
@@ -61,14 +73,14 @@ test("existing account cloud state is authoritative over stale local-only entrie
 test("watch history keeps the newest record for each episode/language", () => {
   const guest = snapshot({
     watchHistory: [
-      { id: "anime-a", ep: 1, lang: "sub", updatedAt: 10 },
-      { id: "anime-a", ep: 2, lang: "dub", updatedAt: 50 },
+      progress({ id: "anime-a", ep: 1, lang: "sub", updatedAt: 10 }),
+      progress({ id: "anime-a", ep: 2, lang: "dub", updatedAt: 50 }),
     ],
   });
   const cloud = snapshot({
     watchHistory: [
-      { id: "anime-a", ep: 1, lang: "sub", updatedAt: 20 },
-      { id: "anime-b", ep: 4, lang: "sub", updatedAt: 30 },
+      progress({ id: "anime-a", ep: 1, lang: "sub", updatedAt: 20 }),
+      progress({ id: "anime-b", ep: 4, lang: "sub", updatedAt: 30 }),
     ],
   });
 
@@ -105,4 +117,21 @@ test("favorites from the guest profile are retained and unioned with cloud favor
   const merged = mergeCloudSnapshot(guest, cloud);
 
   assert.deepEqual(merged.profile.favoriteIds, ["anime-b", "anime-c"]);
+});
+
+
+test("first sign-in may import a guest device snapshot", () => {
+  assert.equal(shouldImportLocalSnapshot(null, "user-a", false), true);
+});
+
+test("the same account may restore its local snapshot if its cloud row is absent", () => {
+  assert.equal(shouldImportLocalSnapshot("user-a", "user-a", false), true);
+});
+
+test("a different account cannot inherit another account's device data", () => {
+  assert.equal(shouldImportLocalSnapshot("user-a", "user-b", false), false);
+});
+
+test("an existing cloud snapshot is always authoritative", () => {
+  assert.equal(shouldImportLocalSnapshot("user-a", "user-b", true), false);
 });

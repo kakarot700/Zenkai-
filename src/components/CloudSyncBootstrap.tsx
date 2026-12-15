@@ -7,7 +7,7 @@ import usePlayerSettings from "@/lib/playerSettings";
 import useNotifications from "@/lib/notifications";
 import { getWatchHistory, restoreWatchHistory } from "@/server/stream";
 import { supabase } from "@/lib/supabaseClient";
-import { mergeCloudSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
+import { mergeCloudSnapshot, shouldImportLocalSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
 import { create } from "zustand";
 
 type SyncStatus = "idle" | "syncing" | "synced" | "error";
@@ -71,6 +71,15 @@ function collectLocalSnapshot(): CloudSnapshot {
   };
 }
 
+function resetLocalSnapshot() {
+  useCurrentUser.getState().setFavorites([]);
+  useUserList.setState({ entries: {}, watched: {}, events: [] });
+  restoreWatchHistory([]);
+  useGlassPreferences.setState(useGlassPreferences.getInitialState());
+  usePlayerSettings.setState(usePlayerSettings.getInitialState());
+  useNotifications.setState(useNotifications.getInitialState());
+}
+
 function applyCloudSnapshot(snapshot: CloudSnapshot) {
   useCurrentUser.getState().setFavorites(snapshot.profile?.favoriteIds ?? []);
   restoreWatchHistory(snapshot.watchHistory ?? []);
@@ -124,6 +133,11 @@ export default function CloudSyncBootstrap() {
             updated_at: new Date().toISOString(),
           });
         if (error) throw error;
+        try {
+          localStorage.setItem("zenkai-cloud-owner", userId);
+        } catch {
+          // Local ownership marker is best-effort; RLS remains the security boundary.
+        }
         if (active) useCloudSyncStore.getState().setStatus("synced");
       } catch (cause) {
         if (active) {
@@ -162,8 +176,17 @@ export default function CloudSyncBootstrap() {
         if (profileError) throw profileError;
         if (!active) return;
 
-        const local = collectLocalSnapshot();
         const remote = remoteRow?.data ? (remoteRow.data as CloudSnapshot) : null;
+        let previousOwnerId: string | null = null;
+        try {
+          previousOwnerId = localStorage.getItem("zenkai-cloud-owner");
+        } catch {
+          // Storage may be unavailable in private or restricted browsing modes.
+        }
+        const importLocal = shouldImportLocalSnapshot(previousOwnerId, userId, Boolean(remote));
+        if (!remote && !importLocal) resetLocalSnapshot();
+
+        const local = collectLocalSnapshot();
         const merged = mergeCloudSnapshot(local, remote);
 
         if (remote) applyCloudSnapshot(merged);

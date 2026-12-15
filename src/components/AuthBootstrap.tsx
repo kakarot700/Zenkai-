@@ -5,6 +5,7 @@ import useAuthStore from "@/hooks/useAuthStore";
 export default function AuthBootstrap() {
   const setSession = useAuthStore((state) => state.setSession);
   const setReady = useAuthStore((state) => state.setReady);
+  const setRecoveryMode = useAuthStore((state) => state.setRecoveryMode);
 
   useEffect(() => {
     if (!supabase) {
@@ -15,8 +16,13 @@ export default function AuthBootstrap() {
     let active = true;
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (active) setSession(session);
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      setSession(session);
+      if (event === "PASSWORD_RECOVERY") {
+        setRecoveryMode(true);
+        window.location.hash = "/account";
+      }
     });
 
     void supabase.auth.getSession().then(({ data, error }) => {
@@ -30,7 +36,7 @@ export default function AuthBootstrap() {
       active = false;
       subscription.unsubscribe();
     };
-  }, [setReady, setSession]);
+  }, [setReady, setSession, setRecoveryMode]);
 
   return null;
 }

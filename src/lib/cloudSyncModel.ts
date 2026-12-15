@@ -57,3 +57,18 @@ export function mergeCloudSnapshot(
     notifications: cloud.notifications ?? local.notifications ?? null,
   };
 }
+
+
+/**
+ * Only guest data or data previously owned by this same account may be imported
+ * when no cloud row exists. A new account must never inherit another account's
+ * local library on a shared device.
+ */
+export function shouldImportLocalSnapshot(
+  previousOwnerId: string | null,
+  currentUserId: string,
+  hasCloudSnapshot: boolean
+): boolean {
+  if (hasCloudSnapshot) return false;
+  return previousOwnerId === null || previousOwnerId === currentUserId;
+}

@@ -2,17 +2,19 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { BsArrowLeft, BsCheckCircleFill, BsEnvelope, BsLock, BsPerson } from "react-icons/bs";
 import useAuthStore from "@/hooks/useAuthStore";
-import { isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
+import { authRedirectUrl, isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
 
-type AuthMode = "sign-in" | "sign-up";
+type AuthMode = "sign-in" | "sign-up" | "reset";
 
 export default function AccountPage() {
   const user = useAuthStore((state) => state.user);
   const ready = useAuthStore((state) => state.ready);
+  const recoveryMode = useAuthStore((state) => state.recoveryMode);
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -42,13 +44,23 @@ export default function AccountPage() {
     setMessage("");
     setError("");
     try {
+      if (mode === "reset") {
+        const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: authRedirectUrl,
+        });
+        if (resetError) throw resetError;
+        setMessage("If that email is registered, password reset instructions will be sent.");
+        setMode("sign-in");
+        return;
+      }
+
       if (mode === "sign-up") {
         const { data, error: authError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
             data: { display_name: name.trim() },
-            emailRedirectTo: "https://zenkai-roan.vercel.app/",
+            emailRedirectTo: authRedirectUrl,
           },
         });
         if (authError) throw authError;
@@ -104,11 +116,34 @@ export default function AccountPage() {
     }
   };
 
+  const saveNewPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!supabase || newPassword.length < 8) {
+      setError("Use a password with at least 8 characters.");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setMessage("");
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
+      useAuthStore.getState().setRecoveryMode(false);
+      setNewPassword("");
+      setMessage("Your password has been updated.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update your password.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const signOut = async () => {
     if (!supabase) return;
     setLoading(true);
     setError("");
     const { error: authError } = await supabase.auth.signOut();
+    useAuthStore.getState().setRecoveryMode(false);
     if (authError) setError(authError.message);
     else setMessage("You have signed out. Your local library remains on this device.");
     setLoading(false);
@@ -143,6 +178,28 @@ export default function AccountPage() {
           <div className="flex items-center gap-3 rounded-2xl bg-white/[0.05] p-4 text-[13px] text-white/70">
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
             Restoring your session…
+          </div>
+        ) : recoveryMode && user ? (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-lg font-semibold text-white">Choose a new password</h2>
+              <p className="mt-1 text-[12px] text-white/55">Your reset link has been verified. Set a new password for this account.</p>
+            </div>
+            <form onSubmit={(event) => void saveNewPassword(event)} className="space-y-3">
+              <input
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                placeholder="New password (at least 8 characters)"
+                className="w-full rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30"
+              />
+              <button disabled={loading} className="w-full rounded-full bg-white px-5 py-3 text-[12px] font-bold text-[#15182b] disabled:opacity-50">
+                {loading ? "Updating…" : "Update password"}
+              </button>
+            </form>
           </div>
         ) : user ? (
           <div className="space-y-5">
@@ -186,14 +243,18 @@ export default function AccountPage() {
           </div>
         ) : (
           <>
-            <div className="mb-5 grid grid-cols-2 rounded-full bg-black/20 p-1">
-              <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-in" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
-                Sign in
-              </button>
-              <button type="button" onClick={() => { setMode("sign-up"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-up" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
-                Create account
-              </button>
-            </div>
+            {mode !== "reset" ? (
+              <div className="mb-5 grid grid-cols-2 rounded-full bg-black/20 p-1">
+                <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-in" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
+                  Sign in
+                </button>
+                <button type="button" onClick={() => { setMode("sign-up"); setMessage(""); setError(""); }} className={`rounded-full px-4 py-2.5 text-[12px] font-semibold transition ${mode === "sign-up" ? "bg-white text-[#15182b]" : "text-white/60 hover:text-white"}`}>
+                  Create account
+                </button>
+              </div>
+            ) : (
+              <p className="mb-5 text-[13px] text-white/60">Enter your account email and we’ll send a secure reset link.</p>
+            )}
 
             <form onSubmit={(event) => void submitAuth(event)} className="space-y-3">
               {mode === "sign-up" && (
@@ -206,14 +267,23 @@ export default function AccountPage() {
                 <BsEnvelope className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
                 <input value={email} onChange={(event) => setEmail(event.target.value)} type="email" required autoCapitalize="none" autoComplete="email" placeholder="Email address" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
               </label>
-              <label className="relative block">
+              {mode !== "reset" && <label className="relative block">
                 <BsLock className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/35" size={14} />
                 <input value={password} onChange={(event) => setPassword(event.target.value)} type="password" required minLength={8} autoComplete={mode === "sign-up" ? "new-password" : "current-password"} placeholder="Password (at least 8 characters)" className="w-full rounded-2xl border border-white/10 bg-black/20 py-3 pl-11 pr-4 text-[14px] text-white outline-none transition placeholder:text-white/35 focus:border-white/30" />
-              </label>
+              </label>}
               <button disabled={loading} className="mt-2 w-full rounded-full bg-white px-5 py-3 text-[12px] font-bold text-[#15182b] transition hover:bg-white/90 disabled:opacity-50">
-                {loading ? "Please wait…" : mode === "sign-in" ? "Sign in to Zenkai" : "Create my account"}
+                {loading ? "Please wait…" : mode === "reset" ? "Send reset link" : mode === "sign-in" ? "Sign in to Zenkai" : "Create my account"}
               </button>
             </form>
+            {mode === "reset" ? (
+              <button type="button" onClick={() => { setMode("sign-in"); setMessage(""); setError(""); }} className="mt-4 text-[12px] font-semibold text-white/60 transition hover:text-white">
+                Back to sign in
+              </button>
+            ) : (
+              <button type="button" onClick={() => { setMode("reset"); setMessage(""); setError(""); }} className="mt-4 text-[12px] font-semibold text-white/60 transition hover:text-white">
+                Forgot password?
+              </button>
+            )}
           </>
         )}
 
