@@ -1,16 +1,16 @@
 {
-  "versionName": "1.3.0",
-  "versionCode": 6,
-  "apkFileName": "zenkai-1.3.0.apk",
+  "versionName": "1.4.0",
+  "versionCode": 7,
+  "apkFileName": "zenkai-1.4.0.apk",
   "apkUrl": "https://zenkai-roan.vercel.app/api/android-release?download=1",
   "releasePageUrl": "https://zenkai-roan.vercel.app",
   "minAndroid": "7.0+",
-  "sizeBytes": 9339516,
-  "sha256": "1f9613b16dcd029ff4ea9592e0d2615755f9caddd44aa83a1f783aa2545ae9fb",
-  "publishedAt": "2026-12-15T03:10:00.000Z",
+  "sizeBytes": 32657877,
+  "sha256": "714380d4615383e1d57b1c1ea7bea6fdb638d7ffab7cceebb9ba5a49b572587e",
+  "publishedAt": "2026-12-16T12:18:03Z",
   "notes": [
-    "Zenkai 1.3.0 adds email accounts and cross-device library sync.",
-    "Sign in to sync My List, favourites, watch history, reminders and preferences.",
-    "Includes the latest Zenkai web experience and existing native Android download, notification and voice features."
+    "Zenkai 1.4.0: Google sign-in, passwordless email sign-in and guest mode, plus the onboarding tutorial hub.",
+    "The Android signing identity changed from v1.3.0. This APK cannot update the old installation in place; back up and verify cloud sync before reinstalling.",
+    "Episode files in Android Downloads are not part of Zenkai cloud sync; keep separate copies of anything important."
   ]
 }
