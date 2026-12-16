@@ -21,7 +21,8 @@ test("web and SSR runtimes keep relative /api/* paths", () => {
   assert.equal(isCrossOriginApi(webWindow), false);
 });
 
-test("Capacitor Android on https://localhost routes /api/* to the hosted Zenkai API", () => {
+test("Capacitor Android uses the canonical Zenkai production API origin", () => {
+  assert.equal(DEFAULT_PRODUCTION_API_ORIGIN, "https://zenkai.devs.surf");
   const androidWindow = {
     Capacitor: { isNativePlatform: () => true, getPlatform: () => "android" },
     location: { origin: "https://localhost", hostname: "localhost", protocol: "https:" },

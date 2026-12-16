@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "otaku",
+      "name": "zenkai",
       "dependencies": {
         "@capacitor/android": "^7",
         "@capacitor/app": "^7",

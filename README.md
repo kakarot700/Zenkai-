@@ -1,10 +1,24 @@
-# Otaku
+# Zenkai
 
-An anime discovery and streaming app: a React SPA, a handful of Vercel
-functions, and a browser-side remuxer. It talks to the AniList catalogue and to
-several third-party players, and it is careful about the difference between
-"this source said no" and "this source has not answered yet" — that distinction
-is most of the code in `src/lib` and `src/server`.
+Zenkai is an anime discovery and streaming app with a React web/PWA client,
+Capacitor Android app, account-backed library sync, native downloads, and a
+browser-side remuxer. It talks to the AniList catalogue and several third-party
+players, while keeping provider failures distinct from providers that have not
+answered yet.
+
+## Android release
+
+- **Current release:** v1.4.1 (versionCode 8)
+- **Download page:** <https://zenkai.devs.surf>
+- **Direct APK:** <https://zenkai.devs.surf/downloads/zenkai-1.4.1.apk>
+- **Live release manifest:** <https://zenkai.devs.surf/android-release.json>
+- **Minimum Android version:** 7.0+
+- **APK size:** 23,414,055 bytes
+- **SHA-256:** `fb0e47e9d5e90d0e4a06c2421984d21607e86504fdb157fa6a64f77254f3051e`
+
+Version 1.4.1 uses the same signing identity as v1.4.0 and can update it in
+place. The signing identity changed between v1.3.0 and v1.4.0, so installations
+on v1.3.0 must be reinstalled before moving to a newer build.
 
 ```bash
 npm ci

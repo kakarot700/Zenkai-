@@ -1,16 +1,16 @@
 {
-  "versionName": "1.4.0",
-  "versionCode": 7,
-  "apkFileName": "zenkai-1.4.0.apk",
-  "apkUrl": "https://zenkai-roan.vercel.app/api/android-release?download=1",
-  "releasePageUrl": "https://zenkai-roan.vercel.app",
+  "versionName": "1.4.1",
+  "versionCode": 8,
+  "apkFileName": "zenkai-1.4.1.apk",
+  "apkUrl": "https://zenkai.devs.surf/api/android-release?download=1",
+  "releasePageUrl": "https://zenkai.devs.surf",
   "minAndroid": "7.0+",
-  "sizeBytes": 32657877,
-  "sha256": "714380d4615383e1d57b1c1ea7bea6fdb638d7ffab7cceebb9ba5a49b572587e",
-  "publishedAt": "2026-12-16T12:18:03Z",
+  "sizeBytes": 23414055,
+  "publishedAt": "2026-12-16T12:41:07Z",
   "notes": [
-    "Zenkai 1.4.0: Google sign-in, passwordless email sign-in and guest mode, plus the onboarding tutorial hub.",
-    "The Android signing identity changed from v1.3.0. This APK cannot update the old installation in place; back up and verify cloud sync before reinstalling.",
-    "Episode files in Android Downloads are not part of Zenkai cloud sync; keep separate copies of anything important."
-  ]
+    "Zenkai 1.4.1 aligns the bundled updater and release metadata with the current production build.",
+    "Includes Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
+    "Uses the same Android signing identity as v1.4.0, so existing v1.4.0 installations can update in place."
+  ],
+  "sha256": "fb0e47e9d5e90d0e4a06c2421984d21607e86504fdb157fa6a64f77254f3051e"
 }

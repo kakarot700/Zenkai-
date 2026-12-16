@@ -19,22 +19,22 @@ interface ReleasePayload {
   source: "manifest";
 }
 
-const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
+const SITE_ORIGIN = "https://zenkai.devs.surf";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
 const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
 const CACHE_TTL_MS = 60_000;
 const FALLBACK: ReleasePayload = {
   ok: true,
-  versionName: "1.3.0",
-  versionCode: 6,
-  apkFileName: "zenkai-1.3.0.apk",
+  versionName: "1.4.1",
+  versionCode: 8,
+  apkFileName: "zenkai-1.4.1.apk",
   apkUrl: APK_URL,
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
   minAndroid: "7.0+",
   sizeBytes: null,
   publishedAt: null,
-  notes: ["Direct Zenkai Android APK download.", "Open the downloaded APK and confirm Install."],
+  notes: ["Zenkai 1.4.1 Android release.", "Signed with the same release identity as v1.4.0; update in place."],
   source: "manifest",
 };
 

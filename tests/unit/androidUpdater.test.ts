@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  BUNDLED_ANDROID_VERSION,
   compareVersions,
   FALLBACK_ANDROID_RELEASE,
   formatApkSize,
@@ -41,7 +42,11 @@ test("isUpdateAvailable prefers versionCode and falls back to versionName", () =
   );
 });
 
-test("isSafeApkDownloadUrl allows the official Zenkai host and blocks other hosts", () => {
+test("isSafeApkDownloadUrl allows both official Zenkai domains and blocks other hosts", () => {
+  assert.equal(
+    isSafeApkDownloadUrl("https://zenkai.devs.surf/api/android-release?download=1"),
+    true
+  );
   assert.equal(
     isSafeApkDownloadUrl(
       "https://zenkai-roan.vercel.app/api/android-release?download=1"
@@ -86,25 +91,34 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
   });
   assert.equal(
     untrusted.apkUrl,
-    "https://zenkai-roan.vercel.app/api/android-release?download=1"
+    "https://zenkai.devs.surf/api/android-release?download=1"
   );
-  assert.equal(untrusted.apkFileName, "zenkai-1.3.0.apk");
+  assert.equal(untrusted.apkFileName, "zenkai-1.4.1.apk");
+});
+
+test("bundled and fallback metadata match the current Android release", () => {
+  assert.equal(BUNDLED_ANDROID_VERSION.versionName, "1.4.1");
+  assert.equal(BUNDLED_ANDROID_VERSION.versionCode, 8);
+  assert.equal(BUNDLED_ANDROID_VERSION.packageName, "app.otaku.anime");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.4.1");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 8);
+  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.4.1.apk");
 });
 
 test("official APKs are hosted on Zenkai, not on GitHub", () => {
   assert.equal(
     FALLBACK_ANDROID_RELEASE.apkUrl,
-    "https://zenkai-roan.vercel.app/api/android-release?download=1"
+    "https://zenkai.devs.surf/api/android-release?download=1"
   );
   assert.equal(
     FALLBACK_ANDROID_RELEASE.releasePageUrl,
-    "https://zenkai-roan.vercel.app"
+    "https://zenkai.devs.surf"
   );
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.3.0");
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 6);
-  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.3.0.apk");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.4.1");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 8);
+  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.4.1.apk");
   assert.equal(
-    isSafeApkDownloadUrl("https://zenkai-roan.vercel.app/api/android-release?download=1"),
+    isSafeApkDownloadUrl("https://zenkai.devs.surf/api/android-release?download=1"),
     true
   );
   assert.equal(

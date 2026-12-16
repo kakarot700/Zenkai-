@@ -13,7 +13,7 @@
 
 import { isCapacitorAndroid, type RuntimeWindowLike } from "./pwa.js";
 
-export const DEFAULT_PRODUCTION_API_ORIGIN = "https://zenkai-roan.vercel.app";
+export const DEFAULT_PRODUCTION_API_ORIGIN = "https://zenkai.devs.surf";
 
 export interface ApiOriginWindowLike extends RuntimeWindowLike {
   location?: {

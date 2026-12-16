@@ -36,30 +36,30 @@ export interface AndroidUpdateProgress {
 }
 
 export const BUNDLED_ANDROID_VERSION: InstalledAndroidVersion = {
-  versionName: "1.3.0",
-  versionCode: 6,
+  versionName: "1.4.1",
+  versionCode: 8,
   packageName: "app.otaku.anime",
 };
 
 export const FALLBACK_ANDROID_RELEASE: AndroidReleaseInfo = {
-  versionName: "1.3.0",
-  versionCode: 6,
-  apkFileName: "zenkai-1.3.0.apk",
-  apkUrl: "https://zenkai-roan.vercel.app/api/android-release?download=1",
+  versionName: "1.4.1",
+  versionCode: 8,
+  apkFileName: "zenkai-1.4.1.apk",
+  apkUrl: "https://zenkai.devs.surf/api/android-release?download=1",
   downloadUrl: "/api/android-release?download=1",
-  releasePageUrl: "https://zenkai-roan.vercel.app",
+  releasePageUrl: "https://zenkai.devs.surf",
   minAndroid: "7.0+",
   sizeBytes: null,
   publishedAt: null,
   notes: [
-    "Built-in non-Play-Store in-app self-updater",
-    "All 10 server families play directly inside Zenkai Own Player",
-    "Picture-in-Picture, native DownloadManager, and WebView ad shield",
+    "Zenkai 1.4.1 aligns the bundled updater with the current Android release.",
+    "Includes Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
+    "Signed with the same Android release identity as v1.4.0, so v1.4.0 can update in place.",
   ],
   source: "manifest",
 };
 
-const TRUSTED_APK_HOSTS = new Set(["zenkai-roan.vercel.app"]);
+const TRUSTED_APK_HOSTS = new Set(["zenkai.devs.surf", "zenkai-roan.vercel.app"]);
 
 /** Compare two semantic versions like "1.2.0" vs "1.1.9". Returns 1, 0, or -1. */
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {
@@ -146,7 +146,7 @@ export function parseReleaseManifest(raw: unknown, sameOriginHost?: string | nul
   const apkFileName =
     typeof obj.apkFileName === "string" && /^[\w.-]+\.apk$/i.test(obj.apkFileName.trim())
       ? obj.apkFileName.trim()
-      : "zenkai-1.3.0.apk";
+      : FALLBACK_ANDROID_RELEASE.apkFileName;
   const sizeBytes =
     typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) && obj.sizeBytes > 0
       ? Math.floor(obj.sizeBytes)
@@ -251,7 +251,7 @@ export async function fetchLatestAndroidRelease(
   // Native Capacitor assets use a local WebView origin. Query the public
   // website so older installed APKs receive the current release metadata.
   const endpoints = nativeAndroid
-    ? ["https://zenkai-roan.vercel.app/api/android-release"]
+    ? ["https://zenkai.devs.surf/api/android-release", "https://zenkai-roan.vercel.app/api/android-release"]
     : ["/api/android-release", "/android-release.json"];
 
   for (const endpoint of endpoints) {

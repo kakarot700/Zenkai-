@@ -1,7 +1,7 @@
 {
-  "name": "otaku",
+  "name": "zenkai",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.4.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,7 +17,7 @@
     "test:e2e": "npm run build && playwright test",
     "icons": "node scripts/generate-icons.mjs",
     "bundle": "node scripts/bundle-report.mjs",
-    "android:sync": "npm run build && npx cap sync android",
+    "android:sync": "npm run build && tsx scripts/sync-capacitor.ts",
     "android:open": "npx cap open android",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
     "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test"
@@ -61,13 +61,13 @@
     "vite": "7.3.8",
     "vite-plugin-singlefile": "2.3.4"
   },
-  "description": "Otaku — an anime discovery and streaming PWA on React, Vite and Vercel functions.",
+  "description": "Zenkai — anime discovery, streaming, watchlist sync, and native Android app.",
   "engines": {
     "node": ">=20.19 <23"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kakarot700/Ani-web.git"
+    "url": "https://github.com/kakarot700/Zenkai-.git"
   }
 }
