@@ -4,19 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Release version name (e.g. 1.1.0)"
-        required: false
-        default: "1.4.0"
-  push:
-    branches: ["main"]
-    paths:
-      - "src/**"
-      - "public/**"
-      - "android/**"
-      - "capacitor.config.ts"
-      - "package.json"
-      - "bun.lock"
-      - "vite.config.ts"
+        description: "New release version (must be greater than the current release, e.g. 1.4.2)"
+        required: true
 
 permissions:
   contents: write
@@ -28,8 +17,8 @@ concurrency:
 jobs:
   android-apk:
     name: Build & Publish Zenkai Android APK
-    # Publishing the APK commits static assets back to main; do not rebuild on that bot commit.
-    if: "${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(android): publish APK') }}"
+    # Signed releases are created deliberately, on main, with a version bump.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -54,67 +43,66 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check release signing keystore
+      - name: Require the production release signing keystore
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          fi
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required GitHub Actions secret: $name. Refusing to publish a debug-signed APK."
+              exit 1
+            fi
+          done
+          echo "configured=true" >> "$GITHUB_OUTPUT"
 
-      - name: Restore fallback signing identity
-        if: steps.keystore.outputs.configured != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: zenkai-android-debug-keystore-v1
-
-      - name: Create fallback signing identity when no release keystore is configured
-        if: steps.keystore.outputs.configured != 'true'
-        run: |
-          mkdir -p "$HOME/.android"
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore "$HOME/.android/debug.keystore" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -dname "CN=Android Debug,O=Zenkai,C=US" \
-              -keyalg RSA -keysize 2048 -validity 10000
-          fi
-
-      - name: Resolve version metadata
+      - name: Resolve and validate next version
         id: ver
+        env:
+          REQUESTED_VERSION: ${{ inputs.version_name }}
         run: |
-          BASE_VER="${{ github.event.inputs.version_name }}"
-          MANIFEST_VER=$(node -p "require('./public/android-release.json').versionName || '1.1.0'")
-          MANIFEST_CODE=$(node -p "require('./public/android-release.json').versionCode || 1")
-          if [ -z "$BASE_VER" ]; then
-            BASE_VER="$MANIFEST_VER"
+          BASE_VER="$REQUESTED_VERSION"
+          MANIFEST_VER=$(node -p "require('./public/android-release.json').versionName")
+          MANIFEST_CODE=$(node -p "require('./public/android-release.json').versionCode")
+          if [[ ! "$BASE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must use semantic x.y.z format."
+            exit 1
           fi
-          if [ "$BASE_VER" = "$MANIFEST_VER" ]; then
-            CODE="$MANIFEST_CODE"
-          else
-            CODE=$(( MANIFEST_CODE + 1 ))
-          fi
+          node - "$MANIFEST_VER" "$BASE_VER" <<'NODE'
+          const [current, next] = process.argv.slice(2);
+          const parts = (value) => value.split('.').map(Number);
+          const a = parts(current);
+          const b = parts(next);
+          let comparison = 0;
+          for (let index = 0; index < 3; index += 1) {
+            if (b[index] !== a[index]) {
+              comparison = b[index] > a[index] ? 1 : -1;
+              break;
+            }
+          }
+          if (comparison <= 0) {
+            console.error(`Requested version ${next} must be newer than current ${current}.`);
+            process.exit(1);
+          }
+          NODE
+          CODE=$(( MANIFEST_CODE + 1 ))
           echo "version_name=$BASE_VER" >> "$GITHUB_OUTPUT"
           echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
 
       - name: Build web bundle and sync Android project
         run: bun run android:sync
 
-      - name: Decode signing keystore (optional)
-        if: steps.keystore.outputs.configured == 'true'
+      - name: Decode production release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/zenkai-release.jks"
           echo "ZENKAI_KEYSTORE_PATH=$RUNNER_TEMP/zenkai-release.jks" >> "$GITHUB_ENV"
 
-      - name: Build signed sideloadable APK
+      - name: Build production-signed sideloadable APK
         working-directory: android
         env:
           ZENKAI_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -144,16 +132,16 @@ jobs:
             "versionName": "$VERSION_NAME",
             "versionCode": $VERSION_CODE,
             "apkFileName": "$APK_NAME",
-            "apkUrl": "https://zenkai-roan.vercel.app/downloads/$APK_NAME",
-            "releasePageUrl": "https://zenkai-roan.vercel.app",
+            "apkUrl": "https://zenkai.devs.surf/downloads/$APK_NAME",
+            "releasePageUrl": "https://zenkai.devs.surf",
             "sha256": "$SHA256",
             "sizeBytes": $SIZE,
             "minAndroid": "7.0+",
             "publishedAt": "$PUBLISHED_AT",
             "notes": [
-              "Zenkai 1.4.0: Google sign-in, passwordless email sign-in and guest mode, plus the onboarding tutorial hub.",
-              "Direct APK download hosted on the official Zenkai website.",
-              "Open the downloaded APK and confirm Install on Android."
+              "Zenkai $VERSION_NAME: official Android release with current updater metadata.",
+              "Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
+              "Production-signed APK hosted on the official Zenkai website."
             ]
           }
           EOF
@@ -178,3 +166,15 @@ jobs:
             git commit -m "chore(android): publish APK v${{ steps.ver.outputs.version_name }} build ${{ steps.ver.outputs.version_code }}"
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
+
+      - name: Create GitHub release and upload APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+        run: |
+          APK_NAME="zenkai-${VERSION_NAME}.apk"
+          gh release create "v${VERSION_NAME}" \
+            "release-out/${APK_NAME}" \
+            release-out/android-release.json \
+            --title "Zenkai Android v${VERSION_NAME}" \
+            --notes "Zenkai Android v${VERSION_NAME}. The verified APK is also available from https://zenkai.devs.surf/downloads/${APK_NAME}. See the attached release manifest for its SHA-256 checksum and compatibility details."
