@@ -2,7 +2,7 @@
   "versionName": "1.4.2",
   "versionCode": 9,
   "apkFileName": "zenkai-1.4.2.apk",
-  "apkUrl": "https://zenkai.devs.surf/api/android-release?download=1",
+  "apkUrl": "https://zenkai-roan.vercel.app/downloads/zenkai-1.4.2.apk",
   "releasePageUrl": "https://zenkai.devs.surf",
   "minAndroid": "7.0+",
   "sizeBytes": 23411638,

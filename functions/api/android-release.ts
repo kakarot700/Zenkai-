@@ -2,7 +2,7 @@
 // The APK itself is served from the site's public/downloads directory.
 const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
-const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
+const nativeApkUrl = (fileName: string) => `${SITE_ORIGIN}/downloads/${encodeURIComponent(fileName)}`;
 
 interface ReleasePayload {
   ok: true;
@@ -24,7 +24,7 @@ const FALLBACK: ReleasePayload = {
   versionName: "1.3.0",
   versionCode: 6,
   apkFileName: "zenkai-1.3.0.apk",
-  apkUrl: APK_URL,
+  apkUrl: nativeApkUrl("zenkai-1.3.0.apk"),
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
   minAndroid: "7.0+",
@@ -66,6 +66,7 @@ async function resolveRelease(): Promise<ReleasePayload> {
           ? raw.versionName
           : FALLBACK.versionName,
       apkFileName,
+      apkUrl: nativeApkUrl(apkFileName),
       versionCode:
         typeof raw.versionCode === "number" && Number.isSafeInteger(raw.versionCode) && raw.versionCode > 0
           ? raw.versionCode

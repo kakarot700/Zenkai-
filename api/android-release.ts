@@ -21,14 +21,17 @@ interface ReleasePayload {
 
 const SITE_ORIGIN = "https://zenkai.devs.surf";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
-const APK_URL = `${SITE_ORIGIN}/api/android-release?download=1`;
+// The updater bundled in 1.4.1 and 1.4.2 trusts the Vercel hostname, not the
+// canonical website hostname. Keep this URL direct and avoid any redirect.
+const NATIVE_APK_ORIGIN = "https://zenkai-roan.vercel.app";
+const nativeApkUrl = (fileName: string) => `${NATIVE_APK_ORIGIN}/downloads/${encodeURIComponent(fileName)}`;
 const CACHE_TTL_MS = 60_000;
 const FALLBACK: ReleasePayload = {
   ok: true,
   versionName: "1.4.1",
   versionCode: 8,
   apkFileName: "zenkai-1.4.1.apk",
-  apkUrl: APK_URL,
+  apkUrl: nativeApkUrl("zenkai-1.4.1.apk"),
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
   minAndroid: "7.0+",
@@ -70,6 +73,7 @@ async function resolveRelease(): Promise<ReleasePayload> {
       versionName,
       versionCode,
       apkFileName,
+      apkUrl: nativeApkUrl(apkFileName),
       sizeBytes:
         typeof raw.sizeBytes === "number" && Number.isSafeInteger(raw.sizeBytes) && raw.sizeBytes > 0
           ? raw.sizeBytes
