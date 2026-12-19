@@ -1,5 +1,44 @@
 import { expect, malPlayers, test } from "./app";
 
+test("an unavailable download source falls back to another source for the same episode and audio", async ({ app, page }) => {
+  const exclusions: string[][] = [];
+  const missing = "https://download.test/not-found.m3u8";
+  const missingBackup = "https://download.test/not-found-backup.m3u8";
+  const good = "https://download.test/episode.m3u8";
+  const cors = { "access-control-allow-origin": "*" };
+  await app("/watch/can-1/3?lang=sub&download=1", {
+    response: (url) => {
+      if (url.pathname === "/api/source" && url.searchParams.get("mode") === "race") {
+        expect(url.searchParams.get("ep")).toBe("3");
+        expect(url.searchParams.get("lang")).toBe("sub");
+        const excluded = (url.searchParams.get("exclude") ?? "").split(",").filter(Boolean);
+        exclusions.push(excluded);
+        const useBackup = excluded.includes("vidhawk") && excluded.includes("vidnest");
+        return { json: {
+          ok: true, sourceId: useBackup ? "aniembed" : "vidhawk", label: "Fixture source",
+          playlist: useBackup ? good : missing,
+          backups: useBackup ? [] : [{ sourceId: "vidnest", label: "Fixture backup", playlist: missingBackup, tracks: [] }],
+        } };
+      }
+      if (url.href === missing || url.href === missingBackup || url.pathname === "/api/media") {
+        return { status: 404, headers: cors, body: "Episode not found" };
+      }
+      if (url.href === good) {
+        return { headers: cors, contentType: "application/vnd.apple.mpegurl",
+          body: '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\npart.m4s\n#EXT-X-ENDLIST\n' };
+      }
+      if (url.hostname === "download.test") {
+        return { headers: cors, contentType: "video/mp4", body: Buffer.from([0, 0, 0, 8, 102, 114, 101, 101]) };
+      }
+    },
+  });
+
+  const sheet = page.getByRole("dialog", { name: "Download Episode 3" });
+  await sheet.getByRole("button", { name: "Download MP4", exact: true }).click();
+  await expect(sheet.getByRole("link", { name: /Save MP4 · .* - E03 \(SUB\)\.mp4/ })).toBeVisible();
+  expect(exclusions.some((attempt) => attempt.includes("vidhawk") && attempt.includes("vidnest"))).toBe(true);
+});
+
 test("the download saves the episode itself, with no download site in between", async ({ app, page }) => {
   await app("/watch/can-1/2?lang=sub", { reachable: malPlayers });
   await page.getByRole("button", { name: "Playback options" }).click();

@@ -99,13 +99,13 @@ const AnimeCard: React.FC<AnimeCardProps> = ({ show, className, tag, lines = 2 }
       />
 
       {/* hover veil + 1-click instant play */}
-      <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition duration-300 group-hover:opacity-100">
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition duration-300 group-hover:opacity-100 group-focus-within:opacity-100">
         <button
           type="button"
           onClick={handleQuickPlay}
           aria-label={`Play ${show.name} Episode 1 now`}
           title="Play Episode 1 immediately"
-          className="press flex h-12 w-12 scale-90 items-center justify-center rounded-full glass liquid-primary text-[var(--ink)] shadow-[0_8px_24px_-8px_rgba(0,0,0,0.6)] transition duration-300 hover:scale-110 group-hover:scale-100"
+          className="press flex h-12 w-12 scale-90 items-center justify-center rounded-full glass liquid-primary text-[var(--ink)] shadow-[0_8px_24px_-8px_rgba(0,0,0,0.6)] transition duration-300 group-hover:pointer-events-auto group-hover:scale-100 focus-visible:pointer-events-auto focus-visible:scale-100"
         >
           <BsFillPlayFill size={20} className="ml-0.5" />
         </button>

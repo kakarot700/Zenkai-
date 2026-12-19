@@ -8,11 +8,12 @@ interface TrackingPanelProps {
   id: string;
   /** light = thin controls inside a glass card, glass = standalone controls */
   tone?: "light" | "glass";
+  controls: "status" | "rating-share";
 }
 
 const STATUSES: (ListStatus | null)[] = [null, "watching", "plan", "completed", "hold", "dropped"];
 
-const TrackingPanel: React.FC<TrackingPanelProps> = ({ id, tone = "light" }) => {
+const TrackingPanel: React.FC<TrackingPanelProps> = ({ id, tone = "light", controls }) => {
   const push = useToasts((s) => s.push);
   const entries = useUserList((s) => s.entries);
   const setStatus = useUserList((s) => s.setStatus);
@@ -86,14 +87,13 @@ const TrackingPanel: React.FC<TrackingPanelProps> = ({ id, tone = "light" }) => 
 
   const light = tone === "light";
 
-  return (
-    <div className="flex flex-wrap items-center gap-2.5">
-      {/* status dropdown */}
-      <div ref={dropdownRef} className="relative">
+  if (controls === "status") {
+    return (
+      <div ref={dropdownRef} className="relative" data-tour="anime-tracking">
         {light ? (
           <BlackPill onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
             {status ? <BsBookmarkCheckFill size={13} /> : <BsBookmark size={13} />}
-            {status ? STATUS_META[status].label : "Add to list"}
+            {status ? STATUS_META[status].label : "Add to My List"}
           </BlackPill>
         ) : (
           <button
@@ -106,7 +106,7 @@ const TrackingPanel: React.FC<TrackingPanelProps> = ({ id, tone = "light" }) => 
             }`}
           >
             {status ? <BsBookmarkCheckFill size={13} /> : <BsBookmark size={13} />}
-            {status ? STATUS_META[status].label : "Add to list"}
+            {status ? STATUS_META[status].label : "Add to My List"}
           </button>
         )}
 
@@ -128,8 +128,11 @@ const TrackingPanel: React.FC<TrackingPanelProps> = ({ id, tone = "light" }) => 
           </div>
         )}
       </div>
+    );
+  }
 
-      {/* 1–10 rating */}
+  return (
+    <div className="flex flex-wrap items-center gap-2.5">
       <div
         className={
           light

@@ -96,13 +96,15 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
   assert.equal(untrusted.apkFileName, "zenkai-1.4.1.apk");
 });
 
-test("bundled and fallback metadata match the current Android release", () => {
-  assert.equal(BUNDLED_ANDROID_VERSION.versionName, "1.4.1");
-  assert.equal(BUNDLED_ANDROID_VERSION.versionCode, 8);
+test("the prepared Android build is newer than the last published fallback", () => {
+  assert.equal(BUNDLED_ANDROID_VERSION.versionName, "1.4.2");
+  assert.equal(BUNDLED_ANDROID_VERSION.versionCode, 9);
   assert.equal(BUNDLED_ANDROID_VERSION.packageName, "app.otaku.anime");
   assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.4.1");
   assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 8);
   assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.4.1.apk");
+  assert.equal(isUpdateAvailable(FALLBACK_ANDROID_RELEASE, BUNDLED_ANDROID_VERSION), true);
+  assert.equal(isUpdateAvailable(BUNDLED_ANDROID_VERSION, FALLBACK_ANDROID_RELEASE), false);
 });
 
 test("official APKs are hosted on Zenkai, not on GitHub", () => {

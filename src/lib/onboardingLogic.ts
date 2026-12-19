@@ -336,8 +336,8 @@ export const SCREEN_SPOTLIGHT_TOURS: Record<ScreenTourId, readonly SpotlightStep
     {
       id: "anime-tracking",
       selector: '[data-tour="anime-tracking"]',
-      title: "Library Status & 10-Star Rating",
-      description: "Add this series to your list, rate it 1–10, and keep watch progress synced everywhere.",
+      title: "Add to My List",
+      description: "Choose a status next to Watch. You can still rate the series in Rating and share.",
       side: "left",
       mobileSide: "top",
       align: "start",

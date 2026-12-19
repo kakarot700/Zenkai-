@@ -36,8 +36,8 @@ export interface AndroidUpdateProgress {
 }
 
 export const BUNDLED_ANDROID_VERSION: InstalledAndroidVersion = {
-  versionName: "1.4.1",
-  versionCode: 8,
+  versionName: "1.4.2",
+  versionCode: 9,
   packageName: "app.otaku.anime",
 };
 

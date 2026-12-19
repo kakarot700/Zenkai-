@@ -1,5 +1,5 @@
-import { test as base, expect, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { test as base, expect, type Page, type Route } from "@playwright/test";
+import { existsSync, readFileSync } from "node:fs";
 
 const html = readFileSync("dist/index.html", "utf8");
 const clip = readFileSync("tests/fixtures/clip.webm");
@@ -24,6 +24,7 @@ interface Options {
   reachable?: (url: URL) => boolean;
   markers?: () => Promise<object>;
   storage?: Record<string, unknown>;
+  response?: (url: URL) => Parameters<Route["fulfill"]>[0] | undefined;
 }
 export const test = base.extend<{ app: (hash: string, options?: Options) => Promise<void> }>({
   app: async ({ page }, use) => {
@@ -41,7 +42,13 @@ export const test = base.extend<{ app: (hash: string, options?: Options) => Prom
         const req = route.request();
         const url = new URL(req.url());
         if (url.origin === "https://otaku.test" && url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
+        if (url.origin === "https://otaku.test" && /^\/assets\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
+          const path = `dist${url.pathname}`;
+          if (existsSync(path)) return route.fulfill({ path });
+        }
         if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type" } });
+        const override = opts.response?.(url);
+        if (override) return route.fulfill(override);
         if (req.method() === "POST" && ["api.allanime.day", "graphql.anilist.co"].includes(url.hostname)) {
           const { query, variables = {} } = req.postDataJSON();
           let data: object | undefined;

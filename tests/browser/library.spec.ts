@@ -1,10 +1,27 @@
 import { expect, go, media, show, stored, test } from "./app";
 
+test.describe("phone watchlist", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("phone users can find a title from My List and add it from the anime actions", async ({ app, page }) => {
+    await app("/mylist");
+    await page.getByRole("link", { name: "Add anime", exact: true }).tap();
+    await expect(page).toHaveURL(/#\/browse/);
+    await page.getByRole("link", { name: /Fixture Series/ }).first().tap();
+    await expect(page).toHaveURL(/#\/anime\/can-1$/);
+    const actions = page.locator('[data-tour="anime-actions"]');
+    await actions.getByRole("button", { name: "Add to My List", exact: true }).tap();
+    await page.getByRole("menuitemradio", { name: "Plan to Watch", exact: true }).tap();
+    await expect(actions.getByRole("button", { name: "Plan to Watch", exact: true })).toBeVisible();
+    await go(page, "/mylist");
+    await expect(page.getByRole("link", { name: /Fixture Series/ }).first()).toBeVisible();
+  });
+});
+
 test("all status options accept pointer clicks; legacy and current routes share list data", async ({ app, page }) => {
   await page.setViewportSize({ width: 1080, height: 730 });
   await app("/anime/al-40", { storage: { "otaku-userlist": { version: 1, state: { entries: { "al-40": { status: null, rating: 8, addedAt: 10 } }, watched: {}, events: [] } } } });
-  const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "Your list", exact: true }) }).last();
-  const trigger = card.locator('button[aria-haspopup="menu"]');
+  const trigger = page.locator('[data-tour="anime-tracking"] button[aria-haspopup="menu"]');
   for (const label of ["Plan to Watch", "Completed", "On Hold", "Dropped"]) {
     await trigger.click();
     await page.getByRole("menuitemradio", { name: label, exact: true }).click();

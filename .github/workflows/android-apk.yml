@@ -123,7 +123,16 @@ jobs:
           unzip -t release-out/$APK_NAME
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
-          "$APKSIGNER" verify --verbose release-out/$APK_NAME
+          PREVIOUS_APK=$(node -p "'public/downloads/zenkai-' + require('./public/android-release.json').versionName + '.apk'")
+          apk_signers() {
+            "$APKSIGNER" verify --print-certs "$1" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' | sort -u
+          }
+          PREVIOUS_SIGNERS=$(apk_signers "$PREVIOUS_APK")
+          NEW_SIGNERS=$(apk_signers "release-out/$APK_NAME")
+          if [[ -z "$PREVIOUS_SIGNERS" || "$NEW_SIGNERS" != "$PREVIOUS_SIGNERS" ]]; then
+            echo "::error::The new APK must use the same signing certificate as the published APK to update existing installations."
+            exit 1
+          fi
           SHA256=$(sha256sum release-out/$APK_NAME | awk '{print $1}')
           SIZE=$(stat -c%s release-out/$APK_NAME)
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -139,8 +148,8 @@ jobs:
             "minAndroid": "7.0+",
             "publishedAt": "$PUBLISHED_AT",
             "notes": [
-              "Zenkai $VERSION_NAME: official Android release with current updater metadata.",
-              "Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
+              "Find titles from My List, then add them from the anime details screen.",
+              "Downloads retry another server for the same episode and audio if a source fails.",
               "Production-signed APK hosted on the official Zenkai website."
             ]
           }
@@ -177,4 +186,4 @@ jobs:
             "release-out/${APK_NAME}" \
             release-out/android-release.json \
             --title "Zenkai Android v${VERSION_NAME}" \
-            --notes "Zenkai Android v${VERSION_NAME}. The verified APK is also available from https://zenkai.devs.surf/downloads/${APK_NAME}. See the attached release manifest for its SHA-256 checksum and compatibility details."
+            --notes "Zenkai Android v${VERSION_NAME} makes My List easier to find and retries alternate servers when a download source fails. The verified APK is also available from https://zenkai.devs.surf/downloads/${APK_NAME}. See the attached release manifest for its SHA-256 checksum and compatibility details."

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import AnimeCard from "@/components/AnimeCard";
 import PageShell from "@/components/PageShell";
 import { BlackPill, Card, EmptyState, IconBadge, Panel, PosterSkeleton, Segmented } from "@/components/ui";
-import { BsBookmarkHeartFill, BsCalendarWeek, BsCheckLg, BsClock, BsFillPlayFill, BsGraphUpArrow } from "react-icons/bs";
+import { BsBookmarkHeartFill, BsCalendarWeek, BsCheckLg, BsClock, BsFillPlayFill, BsGraphUpArrow, BsPlusLg } from "react-icons/bs";
 import { getShow, type ShowSummary } from "@/server/allanime";
 import useUserList, { STATUS_META, getEntry, listIds, type ListStatus } from "@/lib/userlist";
 import { mapInBatches } from "@/lib/batches";
@@ -83,14 +83,23 @@ export default function MyListPage() {
       subtitle="Everything you've saved, kept on this device."
       width="wide"
       action={
-        <Link
-          data-tour="mylist-following"
-          to="/schedule?scope=following"
-          className="glass press inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-semibold text-white/90 transition hover:bg-white/20 hover:text-white"
-        >
-          <BsCalendarWeek size={12} />
-          Following schedule
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/browse"
+            className="glass liquid-primary press inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-semibold text-[var(--ink)]"
+          >
+            <BsPlusLg size={12} />
+            Add anime
+          </Link>
+          <Link
+            data-tour="mylist-following"
+            to="/schedule?scope=following"
+            className="glass press inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-semibold text-white/90 transition hover:bg-white/20 hover:text-white"
+          >
+            <BsCalendarWeek size={12} />
+            Following schedule
+          </Link>
+        </div>
       }
     >
       {/* summary panels */}
@@ -138,7 +147,7 @@ export default function MyListPage() {
       {filtered.length === 0 ? (
         <EmptyState
           title={tab === "all" ? "Nothing here yet" : `No ${tab} titles`}
-          description="Open any anime and tap “Add to list” to start tracking it. Ratings, progress and status are saved in this browser."
+          description="Open any anime and tap “Add to My List” to start tracking it. Ratings, progress and status are saved in this browser."
           action={
             <Link to="/browse">
               <BlackPill className="glass liquid-primary text-[var(--ink)] hover:bg-white/15">

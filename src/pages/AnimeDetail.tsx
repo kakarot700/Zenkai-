@@ -383,7 +383,7 @@ export default function AnimeDetail() {
         </button>
 
         {/* ── hero ─────────────────────────────────────────── */}
-        <section className="card-light rise overflow-hidden rounded-[26px] p-5 md:p-7">
+        <section className="card-light rise relative z-20 overflow-visible rounded-[26px] p-5 md:p-7">
           <div className="flex flex-col gap-6 md:flex-row">
             {show.thumbnail && (
               <div className="relative mx-auto w-[176px] shrink-0 md:mx-0 md:w-[232px]">
@@ -491,6 +491,8 @@ export default function AnimeDetail() {
                     Watch episode 1
                   </BlackPill>
                 ) : null}
+
+                <TrackingPanel id={watchKeyId} controls="status" />
 
                 {isReleasingOrUpcoming && (
                   <RemindButton
@@ -736,7 +738,7 @@ export default function AnimeDetail() {
           {/* ── right column ───────────────────────────────── */}
           <aside className="min-w-0 space-y-5">
             <Card
-              title="Your list"
+              title="Rating and share"
               className="relative z-10 overflow-visible"
               meta="Saved on this device"
               badge={
@@ -745,9 +747,7 @@ export default function AnimeDetail() {
                 </IconBadge>
               }
             >
-              <div data-tour="anime-tracking">
-                <TrackingPanel id={watchKeyId} tone="light" />
-              </div>
+              <TrackingPanel id={watchKeyId} controls="rating-share" />
             </Card>
 
             <Card

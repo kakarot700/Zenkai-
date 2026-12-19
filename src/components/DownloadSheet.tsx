@@ -24,6 +24,7 @@ import {
 } from "@/lib/episodeDownload";
 import {
   hostNeedsRelay,
+  promoteHotBackup,
   raceDirectStreams,
   type DirectStreamResult,
 } from "@/lib/directStream";
@@ -80,6 +81,7 @@ const SPEED_MODE_LABEL: Record<DownloadSpeedMode, string> = {
   balanced: "Balanced · Adaptive parallel",
   saver: "Data Saver · Light parallel",
 };
+const MAX_DOWNLOAD_SOURCE_ATTEMPTS = 4;
 
 /**
  * Direct episode & clip downloader powered by Otaku's own multi-server HLS
@@ -127,7 +129,7 @@ export default function DownloadSheet({
   const [clipEnd, setClipEnd] = useState(60);
   const [duration, setDuration] = useState<number | null>(null);
   const [qualities, setQualities] = useState<QualityOption[]>([]);
-  const [resolvedPlaylist, setResolvedPlaylist] = useState<string | null>(null);
+  const [resolvedStream, setResolvedStream] = useState<DirectStreamResult | null>(null);
   const [autoUrl, setAutoUrl] = useState<string | null>(null);
   const [autoHeight, setAutoHeight] = useState<number | null>(null);
   const [probing, setProbing] = useState(false);
@@ -167,26 +169,27 @@ export default function DownloadSheet({
   }, [ids, ep, audio, activeId]);
 
   const embedFor = useCallback(
-    (track: StreamLang): string | null => {
+    (track: StreamLang) => {
       const buildable = STREAM_SERVERS.filter((server) => server.langs.includes(track))
         .map((server) => ({ id: server.id, url: server.build(ids, ep, track) }))
         .filter((entry): entry is { id: string; url: string } => Boolean(entry.url) && canSaveEpisode(entry.url));
       if (!buildable.length) return null;
       const active = buildable.find((entry) => entry.id === activeId);
-      return (active ?? buildable[0]).url;
+      return active ?? buildable[0];
     },
     [ids, ep, activeId]
   );
 
   const hasIds = Boolean(ids.malId || ids.aniListId);
-  const embedUrl = embedFor(audio);
-  const canDownload = Boolean(embedUrl || resolvedPlaylist || (activeStream && audio === lang) || hasIds);
+  const embed = useMemo(() => embedFor(audio), [embedFor, audio]);
+  const canDownload = Boolean(embed || resolvedStream || (activeStream && audio === lang) || hasIds);
 
   /* Reset per opening */
   useEffect(() => {
     if (!open) return;
     setCopied(null);
     setProgress(null);
+    setJob(null);
     setError(null);
     setDiagnostics([]);
     setAudio(lang);
@@ -195,7 +198,7 @@ export default function DownloadSheet({
     setClipEnd(60);
     setDuration(null);
     setQualities([]);
-    setResolvedPlaylist(null);
+    setResolvedStream(null);
     setAutoUrl(null);
     setNative(null);
     setAutoHeight(null);
@@ -223,7 +226,7 @@ export default function DownloadSheet({
     setProbing(true);
     setQualities([]);
     setAutoUrl(null);
-    setResolvedPlaylist(null);
+    setResolvedStream(null);
 
     const transport = createTransport({
       signal: controller.signal,
@@ -253,7 +256,7 @@ export default function DownloadSheet({
         return;
       }
 
-      setResolvedPlaylist(stream.playlist);
+      setResolvedStream(stream);
       const found = stream.tracks ?? [];
       setTracks(found);
       const preferredSub = pickSubtitleTrack(found, audio);
@@ -426,9 +429,9 @@ export default function DownloadSheet({
     );
 
     try {
-      let playlistToUse = resolvedPlaylist;
-      const activeMediaUrl = mediaUrl;
-      if (!activeMediaUrl && !playlistToUse) {
+      let stream = resolvedStream ?? (audio === lang ? activeStream ?? null : null);
+      let attemptMediaUrl = resolvedStream ? mediaUrl : null;
+      if (!stream) {
         const outcome = await raceDirectStreams({
           ids,
           ep,
@@ -437,15 +440,13 @@ export default function DownloadSheet({
           signal: controller.signal,
           timeoutMs: 8_000,
         });
-        if (outcome.winner) {
-          playlistToUse = outcome.winner.playlist;
-          setResolvedPlaylist(playlistToUse);
-        }
+        stream = outcome.winner;
       }
+      if (controller.signal.aborted) return;
 
       const runDownload = (opts: { mediaUrl: string | null; directPlaylist: string | null }) =>
         saveEpisode({
-          embedUrl: embedUrl ?? "",
+          embedUrl: embed?.url ?? "",
           basename: fileStem(title, { ep, lang: audio }),
           fetchImpl: transport.fetch,
           signal: controller.signal,
@@ -493,41 +494,68 @@ export default function DownloadSheet({
           },
         });
 
+      const failedIds = new Set<string>();
+      const failedUrls = new Set<string>();
+      const usableBackup = (current: DirectStreamResult | null) => {
+        let next = current && promoteHotBackup(current, [...failedIds]);
+        while (next && failedUrls.has(next.playlist)) {
+          failedIds.add(next.sourceId);
+          next = promoteHotBackup(next, [...failedIds]);
+        }
+        return next;
+      };
+
       let result;
-      try {
-        result = await runDownload({
-          mediaUrl: activeMediaUrl,
-          directPlaylist: activeMediaUrl ? null : playlistToUse,
-        });
-      } catch (firstErr) {
-        if (controller.signal.aborted) throw firstErr;
-        let backupPlaylist =
-          audio === lang ? activeStream?.backups?.[0]?.playlist ?? null : null;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          result = await runDownload({
+            mediaUrl: attemptMediaUrl,
+            directPlaylist: attemptMediaUrl ? null : stream?.playlist ?? null,
+          });
+          break;
+        } catch (problem) {
+          if (controller.signal.aborted || attempt >= MAX_DOWNLOAD_SOURCE_ATTEMPTS) throw problem;
+          if (attemptMediaUrl) failedUrls.add(attemptMediaUrl);
+          if (stream) {
+            failedIds.add(stream.sourceId);
+            failedUrls.add(stream.playlist);
+          } else if (embed) {
+            failedIds.add(embed.id);
+          }
 
-        if (!backupPlaylist || backupPlaylist === playlistToUse) {
-          const fallbackRace = await raceDirectStreams({
-            ids,
-            ep,
-            lang: audio,
-            excludeIds: activeStream ? [activeStream.sourceId] : [],
-            signal: controller.signal,
-            timeoutMs: 7_000,
-          }).catch(() => null);
-          backupPlaylist = fallbackRace?.winner?.playlist ?? null;
-        }
+          let next = usableBackup(stream);
+          for (let scan = 0; !next && !controller.signal.aborted && scan < MAX_DOWNLOAD_SOURCE_ATTEMPTS; scan += 1) {
+            const outcome = await raceDirectStreams({
+              ids,
+              ep,
+              lang: audio,
+              excludeIds: [...failedIds],
+              bypassCache: true,
+              signal: controller.signal,
+              timeoutMs: 7_000,
+            }).catch(() => null);
+            const winner = outcome?.winner;
+            if (!winner || failedIds.has(winner.sourceId)) break;
+            if (!failedUrls.has(winner.playlist)) {
+              next = winner;
+            } else {
+              failedIds.add(winner.sourceId);
+              next = usableBackup(winner);
+            }
+          }
 
-        if (!backupPlaylist || controller.signal.aborted || backupPlaylist === playlistToUse) {
-          throw firstErr;
+          if (!next || controller.signal.aborted) throw problem;
+          stream = next;
+          attemptMediaUrl = null;
+          clock.at = 0;
+          lastProgressPaintRef.current = 0;
+          setJob({ stage: "resolving", percent: null });
+          if (attempt === 1) push("Trying another download source", "info", {
+            detail: "The first source could not provide this episode. Playback will stay on your current server.",
+          });
         }
-        clock.at = 0;
-        push("Switching to backup CDN", "info", {
-          detail: "Primary host failed — completing MP4 download on standby server.",
-        });
-        result = await runDownload({
-          mediaUrl: null,
-          directPlaylist: backupPlaylist,
-        });
       }
+      if (controller.signal.aborted) return;
 
       const builtFiles: ReadyFile[] = result.files.map((file, index) => ({
         ...file,
@@ -597,13 +625,15 @@ export default function DownloadSheet({
         ...describeAttempts(transport.log),
       ]);
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setJob(null);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setJob(null);
+      }
     }
   }, [
     canDownload,
-    embedUrl,
-    resolvedPlaylist,
+    embed,
+    resolvedStream,
     ids,
     ep,
     audio,
