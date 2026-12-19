@@ -34,8 +34,6 @@ android {
             def ksPath = System.getenv("ZENKAI_KEYSTORE_PATH")
             if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
                 signingConfig signingConfigs.release
-            } else {
-                signingConfig signingConfigs.debug
             }
         }
     }

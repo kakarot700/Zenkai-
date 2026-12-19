@@ -1,16 +1,16 @@
 {
-  "versionName": "1.4.1",
-  "versionCode": 8,
-  "apkFileName": "zenkai-1.4.1.apk",
+  "versionName": "1.4.2",
+  "versionCode": 9,
+  "apkFileName": "zenkai-1.4.2.apk",
   "apkUrl": "https://zenkai.devs.surf/api/android-release?download=1",
   "releasePageUrl": "https://zenkai.devs.surf",
   "minAndroid": "7.0+",
-  "sizeBytes": 23414055,
-  "publishedAt": "2026-12-16T12:41:07Z",
+  "sizeBytes": 23411638,
+  "publishedAt": "2026-12-19T18:34:45Z",
   "notes": [
-    "Zenkai 1.4.1 aligns the bundled updater and release metadata with the current production build.",
-    "Includes Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
-    "Uses the same Android signing identity as v1.4.0, so existing v1.4.0 installations can update in place."
+    "Find titles from My List, then add them from the anime details screen.",
+    "Downloads retry another server for the same episode and audio if a source fails.",
+    "Uses the same signing certificate as v1.4.1 for in-place updates."
   ],
-  "sha256": "fb0e47e9d5e90d0e4a06c2421984d21607e86504fdb157fa6a64f77254f3051e"
+  "sha256": "7423973628fcbe4e9f7fb9f647b64b7ccb7d768849fb043ef1512d72e685c870"
 }

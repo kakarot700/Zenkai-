@@ -8,17 +8,17 @@ answered yet.
 
 ## Android release
 
-- **Current release:** v1.4.1 (versionCode 8)
+- **Current release:** v1.4.2 (versionCode 9)
 - **Download page:** <https://zenkai.devs.surf>
-- **Direct APK:** <https://zenkai.devs.surf/downloads/zenkai-1.4.1.apk>
+- **Direct APK:** <https://zenkai.devs.surf/downloads/zenkai-1.4.2.apk>
 - **Live release manifest:** <https://zenkai.devs.surf/android-release.json>
 - **Minimum Android version:** 7.0+
-- **APK size:** 23,414,055 bytes
-- **SHA-256:** `fb0e47e9d5e90d0e4a06c2421984d21607e86504fdb157fa6a64f77254f3051e`
+- **APK size:** 23,411,638 bytes
+- **SHA-256:** `7423973628fcbe4e9f7fb9f647b64b7ccb7d768849fb043ef1512d72e685c870`
 
-Version 1.4.1 uses the same signing identity as v1.4.0 and can update it in
-place. The signing identity changed between v1.3.0 and v1.4.0, so installations
-on v1.3.0 must be reinstalled before moving to a newer build.
+Version 1.4.2 uses the same signing identity as v1.4.0 and v1.4.1 and can
+update them in place. The signing identity changed between v1.3.0 and v1.4.0,
+so installations on v1.3.0 must be reinstalled before moving to a newer build.
 
 ```bash
 npm ci
