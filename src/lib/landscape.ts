@@ -24,6 +24,20 @@ interface FullscreenCapable {
   webkitRequestFullscreen?: () => MaybePromise;
 }
 
+export interface VideoFullscreenCapable {
+  webkitSupportsFullscreen?: boolean;
+  webkitDisplayingFullscreen?: boolean;
+  webkitEnterFullscreen?: () => MaybePromise;
+  webkitExitFullscreen?: () => MaybePromise;
+}
+
+export interface PointerRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 interface FullscreenDocument {
   fullscreenElement?: Element | null;
   webkitFullscreenElement?: Element | null;
@@ -81,12 +95,42 @@ export async function requestFullscreen(el: FullscreenCapable | null): Promise<b
     }
     if (typeof el.webkitRequestFullscreen === "function") {
       await el.webkitRequestFullscreen();
-      return true;
+      return Boolean(fullscreenElement());
     }
   } catch {
     return false;
   }
   return false;
+}
+
+/**
+ * Enters native iOS Safari `<video>` fullscreen when container fullscreen is
+ * unavailable or refused. Returns true when the video accepted the request.
+ */
+export function requestVideoFullscreen(video: VideoFullscreenCapable | null): boolean {
+  if (!video || typeof video.webkitEnterFullscreen !== "function") return false;
+  if (video.webkitSupportsFullscreen === false) return false;
+  try {
+    video.webkitEnterFullscreen();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isVideoFullscreen(video: VideoFullscreenCapable | null): boolean {
+  return Boolean(video?.webkitDisplayingFullscreen);
+}
+
+export function exitVideoFullscreen(video: VideoFullscreenCapable | null): void {
+  if (!video || typeof video.webkitExitFullscreen !== "function") return;
+  try {
+    if (video.webkitDisplayingFullscreen !== false) {
+      video.webkitExitFullscreen();
+    }
+  } catch {
+    // Already out, or refused: harmless.
+  }
 }
 
 export async function exitFullscreen(): Promise<void> {
@@ -134,4 +178,64 @@ export function prefersLandscape(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * True when `el` sits inside `.watch-player--landscape` while the viewport is
+ * in portrait orientation — the exact condition under which CSS applies
+ * `rotate(90deg)`. Returns false when unrotated or physically in landscape.
+ */
+export function isRotatedLandscapeElement(el: Element | null): boolean {
+  if (!el || typeof window === "undefined") return false;
+  if (typeof el.closest !== "function" || !el.closest(".watch-player--landscape")) return false;
+  try {
+    return window.matchMedia("(orientation: portrait)").matches;
+  } catch {
+    return window.innerHeight > window.innerWidth;
+  }
+}
+
+/**
+ * Maps viewport pointer coordinates to a 0..1 horizontal ratio along an
+ * element's visual axis. Under a 90deg clockwise rotation, visual left→right
+ * runs along viewport top→bottom.
+ */
+export function visualHorizontalRatio(
+  clientX: number,
+  clientY: number,
+  rect: PointerRect,
+  rotated90: boolean
+): number {
+  const span = rotated90 ? rect.height : rect.width;
+  if (span <= 0) return 0;
+  const offset = rotated90 ? clientY - rect.top : clientX - rect.left;
+  return Math.max(0, Math.min(1, offset / span));
+}
+
+/**
+ * Maps pointer movement from (startX, startY) to (clientX, clientY) into
+ * visual deltas: `dx` positive to visual right, `dy` positive to visual up.
+ */
+export function visualPointerDelta(
+  startX: number,
+  startY: number,
+  clientX: number,
+  clientY: number,
+  rotated90: boolean
+): { dx: number; dy: number } {
+  if (rotated90) {
+    return {
+      dx: clientY - startY,
+      dy: clientX - startX,
+    };
+  }
+  return {
+    dx: clientX - startX,
+    dy: startY - clientY,
+  };
+}
+
+/** Visual height of an element's bounding rect (viewport width under rotate(90deg)). */
+export function visualRectHeight(rect: PointerRect, rotated90: boolean): number {
+  return rotated90 ? rect.width : rect.height;
 }

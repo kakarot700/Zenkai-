@@ -5,6 +5,7 @@
 //  and automatic fallback to the AllAnime catalog layer.
 // ─────────────────────────────────────────────────────────────
 
+import { setBoundedMapEntry } from "@/lib/boundedCache";
 import { saveIdMapping, getKnownCatalogId } from "@/lib/catalogIds";
 import {
   getAiringSchedule,
@@ -106,6 +107,22 @@ export interface UpcomingSeasonOption {
 
 /* ── date, timezone & countdown helpers ────────────────────── */
 
+const fmtWeekdayLong = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const fmtWeekdayShort = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+const fmtMonthShort = new Intl.DateTimeFormat(undefined, { month: "short" });
+const fmtTimeHm = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const fmtDateShort = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+});
+const fmtReleaseDate = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+let cachedTimeZone: string | undefined;
+
 export function localDateKey(secOrDate: number | Date): string {
   const d = typeof secOrDate === "number" ? new Date(secOrDate * 1000) : secOrDate;
   const y = d.getFullYear();
@@ -121,9 +138,9 @@ export function buildScheduleDays(now = new Date()): ScheduleDay[] {
     start.setDate(base.getDate() + i);
     const end = new Date(start);
     end.setHours(23, 59, 59, 999);
-    const weekdayLong = start.toLocaleDateString(undefined, { weekday: "long" });
-    const weekdayShort = start.toLocaleDateString(undefined, { weekday: "short" });
-    const monthShort = start.toLocaleDateString(undefined, { month: "short" });
+    const weekdayLong = fmtWeekdayLong.format(start);
+    const weekdayShort = fmtWeekdayShort.format(start);
+    const monthShort = fmtMonthShort.format(start);
     return {
       index: i,
       key: localDateKey(start),
@@ -141,7 +158,10 @@ export function buildScheduleDays(now = new Date()): ScheduleDay[] {
 
 export function getLocalTimezoneLabel(): string {
   try {
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (cachedTimeZone === undefined) {
+      cachedTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    }
+    const zone = cachedTimeZone;
     const offsetMin = -new Date().getTimezoneOffset();
     const sign = offsetMin >= 0 ? "+" : "-";
     const abs = Math.abs(offsetMin);
@@ -157,19 +177,12 @@ export function getLocalTimezoneLabel(): string {
 }
 
 export function formatBroadcastTime(airingAtSec: number): string {
-  return new Date(airingAtSec * 1000).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return fmtTimeHm.format(new Date(airingAtSec * 1000));
 }
 
 export function formatBroadcastDateTime(airingAtSec: number): string {
   const d = new Date(airingAtSec * 1000);
-  const datePart = d.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+  const datePart = fmtDateShort.format(d);
   return `${datePart} · ${formatBroadcastTime(airingAtSec)}`;
 }
 
@@ -263,7 +276,7 @@ export function formatReleaseWindow(item: {
 }): string {
   if (item.airingAt && item.airingAt > 0) {
     const d = new Date(item.airingAt * 1000);
-    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    return fmtReleaseDate.format(d);
   }
   const sd = item.startDate;
   if (sd?.year && sd?.month && sd?.day) {
@@ -380,7 +393,7 @@ interface RawAiringScheduleNode {
 const WEEKLY_SCHEDULE_QUERY = `
   query WeeklyAiringSchedule($page: Int, $perPage: Int, $from: Int, $to: Int) {
     Page(page: $page, perPage: $perPage) {
-      pageInfo { hasNextPage }
+      pageInfo { hasNextPage lastPage }
       airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: [TIME]) {
         id
         airingAt
@@ -552,6 +565,35 @@ function writeStoredSchedule(payload: StoredScheduleCache): void {
   }
 }
 
+const MAX_CONCURRENT_SCHEDULE_PAGES = 4;
+const MAX_SCHEDULE_PAGES = 100;
+
+export function shouldFetchScheduleFallback(
+  show: { status?: string | null; nextAiringEpisode?: number | null },
+  dossier: {
+    rawStatus?: string | null;
+    status?: string | null;
+    nextAiringEpisode?: { airingAt: number } | null;
+  } | null,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  const cutoff = nowSec - 15 * 60;
+  if (dossier?.nextAiringEpisode && dossier.nextAiringEpisode.airingAt > cutoff) {
+    return false;
+  }
+  if (typeof show.nextAiringEpisode === "number" && show.nextAiringEpisode > cutoff) {
+    return false;
+  }
+  if (dossier?.rawStatus) {
+    return dossier.rawStatus === "RELEASING" || dossier.rawStatus === "NOT_YET_RELEASED";
+  }
+  const statusDisplay = dossier?.status ?? show.status ?? "";
+  if (/finish|complete|cancel/i.test(statusDisplay)) {
+    return false;
+  }
+  return /releas|ongoing|airing|not yet|upcoming/i.test(statusDisplay);
+}
+
 let weeklyMemo: ScheduleResult | null = null;
 /** The local calendar day the memo was fetched for — not derived from its
  *  timestamp, which belongs to the device clock and not to the window. */
@@ -591,21 +633,67 @@ export function getWeeklySchedule(options?: { force?: boolean; now?: Date }): Pr
   const loadFromAniList = async (): Promise<ScheduleItem[]> => {
     type PageRes = {
       Page?: {
-        pageInfo?: { hasNextPage?: boolean };
+        pageInfo?: { hasNextPage?: boolean; lastPage?: number | null };
         airingSchedules?: RawAiringScheduleNode[];
       };
     };
+    const fetchPage = async (page: number) => {
+      const { Page } = await anilistPost<PageRes>(WEEKLY_SCHEDULE_QUERY, {
+        page,
+        perPage: 50,
+        from: fromSec,
+        to: toSec,
+      });
+      if (!Array.isArray(Page?.airingSchedules) || typeof Page.pageInfo?.hasNextPage !== "boolean") {
+        throw new Error("Incomplete schedule page");
+      }
+      // Guard against a broken feed looping forever; never cache a truncated result.
+      if (Page.pageInfo.hasNextPage && (!Page.airingSchedules.length || page >= MAX_SCHEDULE_PAGES)) {
+        throw new Error("Invalid schedule pagination");
+      }
+      return {
+        airingSchedules: Page.airingSchedules,
+        hasNextPage: Page.pageInfo.hasNextPage,
+        lastPage: Page.pageInfo.lastPage,
+      };
+    };
+
     const rawNodes: RawAiringScheduleNode[] = [];
     // Do not publish (or overwrite a good snapshot with) half a week if a
     // later page fails. Only the provider's terminal page completes a load.
-    for (let page = 1; ; page++) {
-      const { Page } = await anilistPost<PageRes>(WEEKLY_SCHEDULE_QUERY, { page, perPage: 50, from: fromSec, to: toSec });
-      if (!Array.isArray(Page?.airingSchedules) || typeof Page.pageInfo?.hasNextPage !== "boolean") throw new Error("Incomplete schedule page");
-      rawNodes.push(...Page.airingSchedules);
-      if (!Page.pageInfo.hasNextPage) break;
-      // Guard against a broken feed looping forever; never cache a truncated result.
-      if (!Page.airingSchedules.length || page >= 100) throw new Error("Invalid schedule pagination");
+    const first = await fetchPage(1);
+    rawNodes.push(...first.airingSchedules);
+
+    let lastFetchedPage = 1;
+    let hasNextPage = first.hasNextPage;
+    const reportedLastPage =
+      typeof first.lastPage === "number" && Number.isInteger(first.lastPage) && first.lastPage > 1
+        ? first.lastPage
+        : null;
+
+    if (hasNextPage && reportedLastPage !== null) {
+      const targetLastPage = Math.min(reportedLastPage, MAX_SCHEDULE_PAGES);
+      for (let start = 2; start <= targetLastPage; start += MAX_CONCURRENT_SCHEDULE_PAGES) {
+        const end = Math.min(start + MAX_CONCURRENT_SCHEDULE_PAGES - 1, targetLastPage);
+        const batchPages: number[] = [];
+        for (let p = start; p <= end; p++) batchPages.push(p);
+        const results = await Promise.all(batchPages.map((p) => fetchPage(p)));
+        for (const res of results) {
+          rawNodes.push(...res.airingSchedules);
+        }
+        lastFetchedPage = end;
+        hasNextPage = results[results.length - 1].hasNextPage;
+        if (!hasNextPage) break;
+      }
     }
+
+    // Sequential continuation fallback when lastPage is omitted/null or under-reported.
+    for (let page = lastFetchedPage + 1; hasNextPage; page++) {
+      const res = await fetchPage(page);
+      rawNodes.push(...res.airingSchedules);
+      hasNextPage = res.hasNextPage;
+    }
+
     const seen = new Set<string>();
     const items: ScheduleItem[] = [];
     for (const node of rawNodes) {
@@ -832,7 +920,7 @@ export function getUpcomingAnime(params?: {
           return true;
         });
       if (items.length === 0 && !season) throw new Error("Empty upcoming list");
-      upcomingMemo.set(cacheKey, { at: Date.now(), items });
+      setBoundedMapEntry(upcomingMemo, cacheKey, { at: Date.now(), items }, 16);
       writeUpcomingStore(cacheKey, items);
       return { items, fromCache: false };
     })
@@ -858,7 +946,7 @@ export function getUpcomingAnime(params?: {
       const items = page.shows
         .filter((s) => s.thumbnail)
         .map((s) => normalizeCatalogUpcoming(s, fallbackSeason, fallbackYear));
-      upcomingMemo.set(cacheKey, { at: Date.now(), items });
+      setBoundedMapEntry(upcomingMemo, cacheKey, { at: Date.now(), items }, 16);
       return { items, fromCache: false };
     })
     .finally(() => {

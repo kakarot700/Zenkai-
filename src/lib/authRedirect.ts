@@ -16,7 +16,7 @@ export function resolveAuthRedirectUrl(
 export function isPasswordRecoveryRedirect(url: string): boolean {
   try {
     const callback = new URL(url);
-    return callback.protocol === "zenkai:"
+    return (callback.protocol === "zenkai:")
       && callback.hostname === "login-callback"
       && callback.searchParams.get("flow") === "recovery";
   } catch {

@@ -3,14 +3,22 @@ import useAuthStore from "@/hooks/useAuthStore";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import useUserList from "@/lib/userlist";
 import useGlassPreferences from "@/lib/glassPreferences";
-import usePlayerSettings from "@/lib/playerSettings";
+import usePlayerSettings, { sanitizePlayerSettings } from "@/lib/playerSettings";
+import usePerAnimePrefs from "@/lib/perAnimePrefs";
 import useNotifications from "@/lib/notifications";
+import useBookmarks from "@/lib/bookmarks";
 import { getWatchHistory, restoreWatchHistory } from "@/server/stream";
-import { supabase } from "@/lib/supabaseClient";
-import { mergeCloudSnapshot, shouldImportLocalSnapshot, type CloudSnapshot } from "@/lib/cloudSyncModel";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabaseClient";
+import {
+  createCloudSyncController,
+  type CloudSnapshot,
+  type CloudSyncDomain,
+  type CloudSyncStatus,
+  type CloudSyncSupabaseClient,
+} from "@/lib/cloudSyncModel";
 import { create } from "zustand";
 
-type SyncStatus = "idle" | "syncing" | "synced" | "error";
+type SyncStatus = CloudSyncStatus;
 
 interface CloudSyncState {
   status: SyncStatus;
@@ -31,43 +39,71 @@ export const useCloudSyncStore = create<CloudSyncState>((set) => ({
     })),
 }));
 
-function collectLocalSnapshot(): CloudSnapshot {
-  const list = useUserList.getState();
-  const glass = useGlassPreferences.getState();
-  const player = usePlayerSettings.getState();
-  const notifications = useNotifications.getState();
-
-  return {
-    profile: { favoriteIds: useCurrentUser.getState().data.favoriteIds },
-    userlist: {
+const LOCAL_DOMAIN_COLLECTORS: {
+  [K in CloudSyncDomain]: () => CloudSnapshot[K];
+} = {
+  profile: () => ({
+    favoriteIds: useCurrentUser.getState().data.favoriteIds,
+  }),
+  userlist: () => {
+    const list = useUserList.getState();
+    return {
       entries: list.entries,
       watched: list.watched,
       events: list.events,
-    },
-    watchHistory: getWatchHistory(),
-    glass: {
+    };
+  },
+  watchHistory: () => getWatchHistory(),
+  glass: () => {
+    const glass = useGlassPreferences.getState();
+    return {
       tint: glass.tint,
       optics: glass.optics,
       wallpaper: glass.wallpaper,
       customWallpaperActive: false,
       customWallpaperName: null,
       customWallpaperDim: glass.customWallpaperDim,
-    },
-    player: {
+    };
+  },
+  player: () => {
+    const player = usePlayerSettings.getState();
+    const perAnimePrefs = usePerAnimePrefs.getState().prefs;
+    return {
       subtitles: player.subtitles,
       playback: player.playback,
       streaming: player.streaming,
       downloads: player.downloads,
       performance: player.performance,
-    },
-    notifications: {
+      audio: player.audio,
+      perAnimePrefs,
+    };
+  },
+  notifications: () => {
+    const notifications = useNotifications.getState();
+    return {
       items: notifications.items,
       reminders: notifications.reminders,
       seenKeys: notifications.seenKeys,
       autoNotifyWatching: notifications.autoNotifyWatching,
       headsUpAlerts: notifications.headsUpAlerts,
       browserAlerts: notifications.browserAlerts,
-    },
+    };
+  },
+};
+
+function collectLocalDomain<K extends CloudSyncDomain>(domain: K): CloudSnapshot[K] {
+  return LOCAL_DOMAIN_COLLECTORS[domain]();
+}
+
+function collectLocalSnapshot(): CloudSnapshot {
+  return {
+    profile: collectLocalDomain("profile"),
+    userlist: collectLocalDomain("userlist"),
+    watchHistory: collectLocalDomain("watchHistory"),
+    glass: collectLocalDomain("glass"),
+    player: collectLocalDomain("player"),
+    notifications: collectLocalDomain("notifications"),
+    bookmarks: useBookmarks.getState().items,
   };
 }
 
@@ -77,7 +113,9 @@ function resetLocalSnapshot() {
   restoreWatchHistory([]);
   useGlassPreferences.setState(useGlassPreferences.getInitialState());
   usePlayerSettings.setState(usePlayerSettings.getInitialState());
+  usePerAnimePrefs.getState().resetAll();
   useNotifications.setState(useNotifications.getInitialState());
+  useBookmarks.getState().reset();
 }
 
 function applyCloudSnapshot(snapshot: CloudSnapshot) {
@@ -92,10 +130,17 @@ function applyCloudSnapshot(snapshot: CloudSnapshot) {
     } as Parameters<typeof useGlassPreferences.setState>[0]);
   }
   if (snapshot.player) {
-    usePlayerSettings.setState(snapshot.player as unknown as Parameters<typeof usePlayerSettings.setState>[0]);
+    const playerPayload = snapshot.player as Record<string, unknown>;
+    usePlayerSettings.setState(sanitizePlayerSettings(playerPayload));
+    if ("perAnimePrefs" in playerPayload) {
+      usePerAnimePrefs.getState().importPrefs(playerPayload.perAnimePrefs);
+    }
   }
   if (snapshot.notifications) {
     useNotifications.setState(snapshot.notifications as unknown as Parameters<typeof useNotifications.setState>[0]);
+  }
+  if (Array.isArray(snapshot.bookmarks)) {
+    useBookmarks.getState().replaceAll(snapshot.bookmarks);
   }
 }
 
@@ -103,145 +148,81 @@ export default function CloudSyncBootstrap() {
   const userId = useAuthStore((state) => state.user?.id ?? null);
 
   useEffect(() => {
-    const client = supabase;
-    if (!client || !userId) {
+    if (!isSupabaseConfigured || !userId) {
       useCloudSyncStore.getState().setStatus("idle");
       return;
     }
 
     let active = true;
-    let applyingCloudState = true;
-    let saveTimer: number | undefined;
-    let saving = false;
-    let dirty = false;
+    let disposeController: (() => void) | undefined;
+    let disposeListeners: (() => void) | undefined;
 
-    const save = async () => {
-      if (!active || applyingCloudState) return;
-      if (saving) {
-        dirty = true;
-        return;
-      }
-      saving = true;
-      useCloudSyncStore.getState().setStatus("syncing");
-      try {
-        const snapshot = collectLocalSnapshot();
-        const { error } = await client
-          .from("zenkai_user_state")
-          .upsert({
-            user_id: userId,
-            data: snapshot,
-            updated_at: new Date().toISOString(),
-          });
-        if (error) throw error;
-        try {
-          localStorage.setItem("zenkai-cloud-owner", userId);
-        } catch {
-          // Local ownership marker is best-effort; RLS remains the security boundary.
-        }
-        if (active) useCloudSyncStore.getState().setStatus("synced");
-      } catch (cause) {
-        if (active) {
-          useCloudSyncStore.getState().setStatus(
-            "error",
-            cause instanceof Error ? cause.message : "Cloud sync failed."
-          );
-        }
-      } finally {
-        saving = false;
-        if (dirty && active) {
-          dirty = false;
-          void save();
-        }
-      }
-    };
-
-    const scheduleSave = () => {
-      if (!active || applyingCloudState) return;
-      if (saveTimer !== undefined) window.clearTimeout(saveTimer);
-      saveTimer = window.setTimeout(() => {
-        saveTimer = undefined;
-        void save();
-      }, 900);
-    };
-
-    const bootstrap = async () => {
-      useCloudSyncStore.getState().setStatus("syncing");
-      try {
-        const [{ data: remoteRow, error: stateError }, { data: profile, error: profileError }] =
-          await Promise.all([
-            client.from("zenkai_user_state").select("data").eq("user_id", userId).maybeSingle(),
-            client.from("zenkai_profiles").select("display_name").eq("id", userId).maybeSingle(),
-          ]);
-        if (stateError) throw stateError;
-        if (profileError) throw profileError;
+    void getSupabaseClient()
+      .then((client) => {
         if (!active) return;
-
-        const remote = remoteRow?.data ? (remoteRow.data as CloudSnapshot) : null;
-        let previousOwnerId: string | null = null;
-        try {
-          previousOwnerId = localStorage.getItem("zenkai-cloud-owner");
-        } catch {
-          // Storage may be unavailable in private or restricted browsing modes.
+        if (!client) {
+          useCloudSyncStore.getState().setStatus("idle");
+          return;
         }
-        const importLocal = shouldImportLocalSnapshot(previousOwnerId, userId, Boolean(remote));
-        if (!importLocal) resetLocalSnapshot();
 
-        const local = collectLocalSnapshot();
-        const merged = mergeCloudSnapshot(local, remote);
-
-        if (remote) applyCloudSnapshot(merged);
-
-        const authUser = useAuthStore.getState().user;
-        const metadataName =
-          typeof authUser?.user_metadata?.display_name === "string"
-            ? authUser.user_metadata.display_name.trim()
-            : "";
-        const displayName =
-          profile?.display_name?.trim() ||
-          metadataName ||
-          authUser?.email?.split("@")[0] ||
-          "Zenkai member";
-
-        const { error: saveProfileError } = await client.from("zenkai_profiles").upsert({
-          id: userId,
-          display_name: displayName,
-          updated_at: new Date().toISOString(),
+        const controller = createCloudSyncController({
+          userId,
+          client: client as unknown as CloudSyncSupabaseClient,
+          collectDomain: collectLocalDomain,
+          collectBookmarks: () => useBookmarks.getState().items,
+          collectSnapshot: collectLocalSnapshot,
+          resetLocalSnapshot,
+          applyCloudSnapshot,
+          getDisplayName: (remoteDisplayName) => {
+            const authUser = useAuthStore.getState().user;
+            const metadataName =
+              typeof authUser?.user_metadata?.display_name === "string"
+                ? authUser.user_metadata.display_name.trim()
+                : "";
+            return (
+              remoteDisplayName?.trim() ||
+              metadataName ||
+              authUser?.email?.split("@")[0] ||
+              "Zenkai member"
+            );
+          },
+          getPreviousOwnerId: () => localStorage.getItem("zenkai-cloud-owner"),
+          setPreviousOwnerId: (ownerId) => localStorage.setItem("zenkai-cloud-owner", ownerId),
+          setStatus: (status, error) => useCloudSyncStore.getState().setStatus(status, error),
         });
-        if (saveProfileError) throw saveProfileError;
-        if (!active) return;
+        disposeController = controller.dispose;
 
-        applyingCloudState = false;
-        // First login imports local data. Existing accounts restore cloud data
-        // first, then the merged snapshot is stored as the new account baseline.
-        await save();
-      } catch (cause) {
-        applyingCloudState = false;
+        void controller.bootstrap();
+
+        const unsubscribe = [
+          useCurrentUser.subscribe(() => controller.scheduleSave("profile")),
+          useUserList.subscribe(() => controller.scheduleSave("userlist")),
+          useGlassPreferences.subscribe(() => controller.scheduleSave("glass")),
+          usePlayerSettings.subscribe(() => controller.scheduleSave("player")),
+          usePerAnimePrefs.subscribe(() => controller.scheduleSave("player")),
+          useNotifications.subscribe(() => controller.scheduleSave("notifications")),
+          useBookmarks.subscribe(() => controller.scheduleSave("bookmarks")),
+        ];
+        const onHistoryUpdate = () => controller.scheduleSave("watchHistory");
+        window.addEventListener("zenkai:watch-history-updated", onHistoryUpdate);
+        disposeListeners = () => {
+          unsubscribe.forEach((dispose) => dispose());
+          window.removeEventListener("zenkai:watch-history-updated", onHistoryUpdate);
+        };
+      })
+      .catch((cause) => {
         if (active) {
           useCloudSyncStore.getState().setStatus(
             "error",
-            cause instanceof Error ? cause.message : "Could not load your cloud library."
+            cause instanceof Error ? cause.message : "Could not initialize cloud sync."
           );
         }
-      }
-    };
-
-    void bootstrap();
-
-    const unsubscribe = [
-      useCurrentUser.subscribe(scheduleSave),
-      useUserList.subscribe(scheduleSave),
-      useGlassPreferences.subscribe(scheduleSave),
-      usePlayerSettings.subscribe(scheduleSave),
-      useNotifications.subscribe(scheduleSave),
-    ];
-    const onHistoryUpdate = () => scheduleSave();
-    window.addEventListener("zenkai:watch-history-updated", onHistoryUpdate);
+      });
 
     return () => {
       active = false;
-      if (saveTimer !== undefined) window.clearTimeout(saveTimer);
-      unsubscribe.forEach((dispose) => dispose());
-      window.removeEventListener("zenkai:watch-history-updated", onHistoryUpdate);
+      disposeController?.();
+      disposeListeners?.();
     };
   }, [userId]);
 

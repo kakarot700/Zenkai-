@@ -6,6 +6,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import { apiUrl } from "./apiOrigin.js";
+import { setBoundedMapEntry } from "./boundedCache.js";
 
 export interface CatalogThemeInput {
   type: string;
@@ -234,7 +235,8 @@ export function parseYoutubeSearchHtml(html: string): YoutubeSearchCandidate[] {
       if (durationSec !== undefined && (durationSec < 55 || durationSec > 540)) continue;
 
       const author = vr?.ownerText?.runs?.[0]?.text?.trim() || "Official Audio";
-      const rawThumb = vr?.thumbnail?.thumbnails?.at(-1)?.url;
+      const thumbs = vr?.thumbnail?.thumbnails;
+      const rawThumb = thumbs && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined;
       const artwork =
         rawThumb && isAllowedThemeAudioUrl(rawThumb)
           ? rawThumb
@@ -535,7 +537,7 @@ export async function fetchPlayableThemes(
     const remote = Array.isArray(data?.tracks) ? data.tracks : [];
     const merged = dedupeAndRankThemes([...remote, ...catalogPlayable], primary);
     if (merged.length > 0) {
-      themeCache.set(cacheKey, { tracks: merged, at: Date.now() });
+      setBoundedMapEntry(themeCache, cacheKey, { tracks: merged, at: Date.now() }, 48);
     }
     return merged;
   } catch {

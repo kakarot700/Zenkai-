@@ -77,10 +77,39 @@ test("the landscape control lives beside the transport, not over the picture", (
   assert.equal(page.includes("watch-player__expand"), false, "the old overlay control is gone");
 });
 
-test("the full screen escape keeps its safe area", () => {
+test("the full screen escape keeps its safe area and sits above the stage overlay", () => {
   const rule = css.slice(css.indexOf(".watch-player__exit {"));
   const block = rule.slice(0, rule.indexOf("}"));
   assert.match(block, /env\(safe-area-inset-top/, "clear of a notch");
   assert.match(block, /env\(safe-area-inset-right/, "and of the rounded edge");
+  const zMatch = block.match(/z-index:\s*(\d+)/);
+  assert.ok(zMatch, "has an explicit z-index");
+  const z = Number(zMatch[1]);
+  assert.ok(z > 15 && z < 40, `z-index (${z}) sits above z-[15] stage overlay and below z-40 menus`);
   assert.ok(selectors.has(".watch-view-trigger__name"), "it reads as a word once there is room");
+});
+
+test("rotate(90deg) is guarded by @media (orientation: portrait) and native :fullscreen resets are unlayered", () => {
+  const portraitRule = all.find(
+    (entry) =>
+      entry.selector === ".watch-player.watch-player--landscape" &&
+      entry.atRules.includes("@media (orientation: portrait)")
+  );
+  assert.ok(portraitRule, "portrait orientation media query guards rotated fallback");
+  assert.deepEqual(
+    portraitRule.atRules,
+    ["@media (orientation: portrait)"],
+    "portrait media query remains unlayered"
+  );
+
+  for (const pseudo of [".watch-player:fullscreen", ".watch-player:-webkit-full-screen"]) {
+    const fsRule = all.find((entry) => entry.selector === pseudo);
+    assert.ok(fsRule, `${pseudo} rule exists`);
+    assert.deepEqual(fsRule.atRules, [], `${pseudo} is unlayered so it beats Tailwind utilities`);
+    const slice = css.slice(css.indexOf(`${pseudo} {`));
+    const block = slice.slice(0, slice.indexOf("}"));
+    assert.match(block, /border-radius:\s*0/, `${pseudo} clears border radius`);
+    assert.match(block, /aspect-ratio:\s*auto/, `${pseudo} clears aspect ratio`);
+    assert.match(block, /max-height:\s*none/, `${pseudo} clears height caps`);
+  }
 });

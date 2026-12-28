@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PROXY_PATH, createTransport, describeAttempts, sourceFailureMessage } from "../../src/lib/transport";
+import {
+  PROXY_PATH,
+  createTransport,
+  describeAttempts,
+  parseRetryAfterHeaderMs,
+  resetTransportHostCache,
+  sourceFailureMessage,
+} from "../../src/lib/transport";
 
 const SEGMENT = "https://cdn.test/anime/x/y/seg1.ts";
 
@@ -193,4 +200,95 @@ test("a host that once refused is relayed first from then on", async () => {
     3,
     "every segment still arrives, through the relay"
   );
+});
+
+test("an aborted direct request (such as a losing hedge) does not poison relayOnly or trigger relay", async () => {
+  const asked: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    asked.push(url);
+    if (init?.signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const transport = createTransport({ fetchImpl });
+  const ac = new AbortController();
+  ac.abort();
+
+  await assert.rejects(
+    () => transport.fetch(SEGMENT, { signal: ac.signal }),
+    (err: unknown) => err instanceof DOMException && err.name === "AbortError"
+  );
+
+  // Subsequent fetch on the same host must still go direct, never through /api/media.
+  const ok = await transport.fetch(SEGMENT.replace("seg1", "seg2"));
+  assert.equal(ok.status, 200);
+  assert.equal(
+    asked.filter((u) => u.startsWith(PROXY_PATH)).length,
+    0,
+    "aborting a direct request must not invoke the relay or poison the host"
+  );
+  assert.equal(asked.length, 2, "only direct requests were attempted");
+});
+
+test("shared host capability cache reuses learned relay hosts across transport instances", async () => {
+  resetTransportHostCache();
+  try {
+    let directAttempts = 0;
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith(PROXY_PATH)) return new Response(new Uint8Array([9]));
+      directAttempts += 1;
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch;
+
+    const first = createTransport({ fetchImpl, shareHostCache: true });
+    await first.fetch("https://shared-cdn.test/ep1/seg1.ts");
+    assert.equal(directAttempts, 1);
+
+    const second = createTransport({ fetchImpl, shareHostCache: true });
+    await second.fetch("https://shared-cdn.test/ep1/seg2.ts");
+    assert.equal(directAttempts, 1, "second transport skipped doomed direct attempt using shared host cache");
+  } finally {
+    resetTransportHostCache();
+  }
+});
+
+test("parseRetryAfterHeaderMs parses delta seconds and HTTP dates cleanly", () => {
+  assert.equal(parseRetryAfterHeaderMs("3"), 3_000);
+  assert.equal(parseRetryAfterHeaderMs("0"), 0);
+  assert.equal(parseRetryAfterHeaderMs("120"), 15_000, "clamps to 15s max");
+  assert.equal(parseRetryAfterHeaderMs(null), null);
+  assert.equal(parseRetryAfterHeaderMs("invalid-value"), null);
+  const futureDate = new Date(Date.now() + 2_500).toUTCString();
+  const parsed = parseRetryAfterHeaderMs(futureDate);
+  assert.ok(parsed !== null && parsed >= 500 && parsed <= 4_000, `expected ~2500ms, got ${parsed}`);
+});
+
+test("a single transient network error on a confirmed direct host falls back once without poisoning relayOnly", async () => {
+  const asked: string[] = [];
+  let seg2FailedOnce = false;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    asked.push(url);
+    if (url.startsWith(PROXY_PATH)) return new Response(new Uint8Array([9]));
+    if (url.includes("seg2.ts") && !seg2FailedOnce) {
+      seg2FailedOnce = true;
+      throw new TypeError("Failed to fetch");
+    }
+    return new Response(new Uint8Array([1]));
+  }) as unknown as typeof fetch;
+
+  const transport = createTransport({ fetchImpl });
+  // 1. Confirm direct works on this host
+  assert.equal((await transport.fetch(SEGMENT)).status, 200);
+  // 2. Single transient network blip falls back to relay for seg2 only
+  assert.equal((await transport.fetch(SEGMENT.replace("seg1", "seg2"))).status, 200);
+  // 3. seg3 MUST still try direct first (not poisoned into relayOnly)
+  assert.equal((await transport.fetch(SEGMENT.replace("seg1", "seg3"))).status, 200);
+
+  assert.equal(asked.filter((u) => u.startsWith(PROXY_PATH)).length, 1, "only the single blipped segment used relay");
+  assert.equal(asked.at(-1), SEGMENT.replace("seg1", "seg3"), "subsequent segment went straight to direct");
 });

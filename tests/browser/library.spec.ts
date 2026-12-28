@@ -82,7 +82,7 @@ test("real local reviews survive seed removal and theme audio stops on navigatio
   await expect(page.getByText("My saved note", { exact: true })).toBeVisible();
   await expect(page.getByText("Generated note")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Most liked" })).toHaveCount(0);
-  await page.getByRole("button", { name: /Fixture song/ }).click();
+  await page.getByRole("button", { name: /Play Fixture song/ }).click();
   await expect(page.locator("body")).toHaveAttribute("data-audio-playing", "yes");
   await go(page, "/mylist"); await expect(page.locator("body")).toHaveAttribute("data-audio-playing", "no");
 });

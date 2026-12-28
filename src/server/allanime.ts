@@ -7,10 +7,20 @@
 // ─────────────────────────────────────────────────────────────
 
 import { findCatalogMatch } from "@/lib/animeIdentity";
+import { mapInBatches } from "@/lib/batches";
+import { BoundedTtlCache, setBoundedMapEntry } from "@/lib/boundedCache";
+import { createAbortController, createTimeoutAbortController } from "@/lib/browserCompat";
+import { createBufferedJsonStore } from "@/lib/bufferedStorage";
 import { reconcileListAlias } from "@/lib/userlist";
-import { saveIdMapping, getKnownCatalogId } from "@/lib/catalogIds";
+import { saveIdMapping, getKnownCatalogId, getKnownAniListId } from "@/lib/catalogIds";
 import useConnectivity from "@/lib/connectivity";
-import { getAniListDossier } from "./anilist";
+import { indexShow, indexShows } from "@/lib/liveSearch";
+import {
+  getAniListDossier,
+  getAniListSummaries,
+  type AniListBatchSummary,
+  type AniListDossier,
+} from "./anilist";
 import { stripHtml } from "@/utils/text";
 
 const ENDPOINT = "https://api.allanime.day/api";
@@ -25,6 +35,8 @@ export const resolveAsset = (path: string | null | undefined): string | null => 
 export interface ShowSummary {
   _id: string;
   name: string;
+  englishName?: string | null;
+  year?: number | null;
   malId: number | null;
   aniListId: number | null;
   episodeCount: number | null;
@@ -35,6 +47,17 @@ export interface ShowSummary {
   status: string | null;
   nextAiringEpisode?: number | null;
   nextAiringEpisodeNumber?: number | null;
+}
+
+export interface LibraryShowSummary extends ShowSummary {
+  englishName: string | null;
+  genres: string[];
+  canonicalCatalogId?: string | null;
+}
+
+export interface GetShowSummariesOptions {
+  onBatch?: (batch: Map<string, LibraryShowSummary>) => void;
+  cancelled?: () => boolean;
 }
 
 export interface ShowsPage {
@@ -125,44 +148,142 @@ export interface SearchParams {
   limit?: number;
 }
 
-// In-flight dedup: identical concurrent requests share one network call
-const inflight = new Map<string, Promise<unknown>>();
+export interface GqlRequestOptions {
+  signal?: AbortSignal;
+}
 
-async function gql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+export interface GetShowOptions extends GqlRequestOptions {
+  /** Called if a stale-while-revalidate background refresh yields fresh data. */
+  onRevalidate?: (fresh: ShowDetail) => void;
+}
+
+function createAbortError(): Error {
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  return (error as { name?: unknown }).name === "AbortError";
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+interface InflightEntry {
+  promise: Promise<unknown>;
+  controller: ReturnType<typeof createAbortController>;
+  activeCallers: number;
+}
+
+// In-flight dedup: identical concurrent requests share one network call,
+// while still allowing individual callers to abort without disrupting siblings.
+const inflight = new Map<string, InflightEntry>();
+
+function attachCallerSignal<T>(entry: InflightEntry, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  entry.activeCallers += 1;
+  let released = false;
+  const release = (aborted: boolean) => {
+    if (released) return;
+    released = true;
+    entry.activeCallers = Math.max(0, entry.activeCallers - 1);
+    if (aborted && entry.activeCallers === 0) {
+      entry.controller.abort();
+    }
+  };
+
+  if (!signal) {
+    return (entry.promise as Promise<T>).finally(() => release(false));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      release(true);
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    (entry.promise as Promise<T>).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        release(false);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        release(false);
+        reject(err);
+      }
+    );
+  });
+}
+
+export async function gql<T>(
+  query: string,
+  variables?: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal?.aborted) throw createAbortError();
   const key = query + JSON.stringify(variables ?? {});
-  const existing = inflight.get(key) as Promise<T> | undefined;
-  if (existing) return existing;
+  const existing = inflight.get(key);
+  if (existing) return attachCallerSignal<T>(existing, signal);
 
+  const sharedController = createAbortController();
   const attempt = async (): Promise<T> => {
     let lastError: unknown = new Error("Request failed");
     for (let i = 0; i < 3; i++) {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 12000);
+      if (sharedController.signal?.aborted) throw createAbortError();
+      const timeoutHandle = createTimeoutAbortController(12000, sharedController.signal);
       try {
         const res = await fetch(ENDPOINT, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ query, variables }),
-          signal: controller.signal,
+          signal: timeoutHandle.signal,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as { data?: T; errors?: { message: string }[] };
         if (json.errors?.length) throw new Error(json.errors[0].message);
         if (!json.data) throw new Error("Empty response");
-        window.clearTimeout(timer);
+        timeoutHandle.cleanup();
         return json.data;
       } catch (e) {
-        window.clearTimeout(timer);
+        timeoutHandle.cleanup();
+        if (sharedController.signal?.aborted) throw createAbortError();
         lastError = e;
-        if (i < 2) await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+        if (i < 2) {
+          await sleepWithSignal(350 * (i + 1), sharedController.signal);
+        }
       }
     }
     throw lastError;
   };
 
-  const promise = attempt().finally(() => inflight.delete(key));
-  inflight.set(key, promise);
-  return promise;
+  const entry: InflightEntry = {
+    controller: sharedController,
+    activeCallers: 0,
+    promise: Promise.resolve(),
+  };
+  entry.promise = attempt().finally(() => {
+    if (inflight.get(key) === entry) inflight.delete(key);
+  });
+  inflight.set(key, entry);
+  return attachCallerSignal<T>(entry, signal);
 }
 
 /** Lightweight reachability probe used by the system-health monitor. */
@@ -187,56 +308,100 @@ interface StoreEntry {
   v: unknown;
 }
 
-function readStore(): Record<string, StoreEntry> {
-  try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, StoreEntry>) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeStore(store: Record<string, StoreEntry>): void {
-  const keys = Object.keys(store).sort((a, b) => store[a].t - store[b].t);
-  while (keys.length > MAX_ENTRIES) delete store[keys.shift()!];
-  while (keys.length) {
-    try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(store));
-      return;
-    } catch {
-      // Retry with less data. Never delete the last good persisted snapshot.
-      for (const key of keys.splice(0, Math.ceil(keys.length / 2))) delete store[key];
+const apiCacheStore = createBufferedJsonStore<Record<string, StoreEntry>>({
+  key: CACHE_KEY,
+  write: (storage, key, store) => {
+    const keys = Object.keys(store).sort((a, b) => (store[a]?.t ?? 0) - (store[b]?.t ?? 0));
+    while (keys.length > MAX_ENTRIES) delete store[keys.shift()!];
+    while (keys.length) {
+      try {
+        storage.setItem(key, JSON.stringify(store));
+        return;
+      } catch {
+        // Retry with less data. Never delete the last good persisted snapshot.
+        for (const k of keys.splice(0, Math.ceil(keys.length / 2))) delete store[k];
+      }
     }
-  }
+  },
+});
+
+function readStore(): Record<string, StoreEntry> {
+  return apiCacheStore.read();
 }
 
-const memCache = new Map<string, StoreEntry>();
+function writeStore(immediate = false): void {
+  apiCacheStore.markDirty({ immediate });
+}
+
 const CACHE_TTL = 5 * 60_000;
+const memCache = new BoundedTtlCache<string, unknown>(MAX_ENTRIES, CACHE_TTL);
+const MAX_SUMMARY_ENTRIES = 200;
+const summaryCache = new BoundedTtlCache<string, LibraryShowSummary>(MAX_SUMMARY_ENTRIES, CACHE_TTL);
+const cacheInflight = new Map<string, Promise<unknown>>();
+const MAX_ANILIST_ID_CACHE = 200;
+const CATALOG_SUMMARY_BATCH_SIZE = 30;
+const ANILIST_SUMMARY_BATCH_SIZE = 50;
 
-function cached<T>(key: string, loader: () => Promise<T>): Promise<T> {
-  const mem = memCache.get(key);
-  if (mem && Date.now() - mem.t < CACHE_TTL) return Promise.resolve(mem.v as T);
+export function clearShowSummaryCache(): void {
+  summaryCache.clear();
+  memCache.clear();
+}
 
-  return loader()
+function readPersistedCacheEntry<T>(key: string): T | undefined {
+  let hit = readStore()[key];
+  if (!hit || hit.v === undefined) {
+    hit = apiCacheStore.mergeFromStorage()[key];
+  }
+  return hit && hit.v !== undefined ? (hit.v as T) : undefined;
+}
+
+function writeCacheValue<T>(key: string, value: T): void {
+  const ts = Date.now();
+  memCache.set(key, value, ts);
+  const store = readStore();
+  store[key] = { t: ts, v: value };
+  const wasOffline = useConnectivity.getState().offline;
+  useConnectivity.getState().setOffline(false, false);
+  writeStore(wasOffline);
+}
+
+function cached<T>(key: string, loader: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  const now = Date.now();
+  const mem = memCache.get(key, now);
+  if (mem !== undefined) return Promise.resolve(mem as T);
+
+  const pending = cacheInflight.get(key);
+  if (pending) return pending as Promise<T>;
+
+  const req = loader()
     .then((value) => {
-      if (!memCache.has(key) && memCache.size >= MAX_ENTRIES) memCache.delete(memCache.keys().next().value!);
-      memCache.set(key, { t: Date.now(), v: value });
-      const store = readStore();
-      store[key] = { t: Date.now(), v: value };
-      writeStore(store);
-      useConnectivity.getState().setOffline(false, false);
+      writeCacheValue(key, value);
       return value;
     })
     .catch((err) => {
-      const hit = mem ?? readStore()[key];
-      if (hit && hit.v !== undefined) {
+      if (isAbortError(err) || signal?.aborted) {
+        throw err;
+      }
+      const staleMem = memCache.get(key, Date.now(), true);
+      if (staleMem !== undefined) {
         useConnectivity.getState().setOffline(true, true);
-        return hit.v as T;
+        return staleMem as T;
+      }
+      const persisted = readPersistedCacheEntry<T>(key);
+      if (persisted !== undefined) {
+        useConnectivity.getState().setOffline(true, true);
+        return persisted;
       }
       useConnectivity.getState().setOffline(true, false);
       throw err;
+    })
+    .finally(() => {
+      cacheInflight.delete(key);
     });
+
+  cacheInflight.set(key, req);
+  return req;
 }
 
 function parseObjectScalar(value: unknown): unknown {
@@ -276,9 +441,19 @@ function normalizeSummary(raw: Record<string, any>): ShowSummary {
     if (typeof epRaw === "number" && Number.isFinite(epRaw) && epRaw > 0) nextAiringEp = epRaw;
     else if (typeof epRaw === "string" && epRaw.trim() !== "" && Number(epRaw) > 0) nextAiringEp = Number(epRaw);
   }
+  const seasonObj = parseObjectScalar(raw.season) as Record<string, unknown> | null;
+  const rawYear =
+    typeof raw.year === "number" && Number.isFinite(raw.year)
+      ? raw.year
+      : seasonObj && typeof seasonObj.year === "number" && Number.isFinite(seasonObj.year)
+        ? seasonObj.year
+        : null;
   return {
     _id: String(raw._id ?? ""),
     name: String(raw.name ?? ""),
+    englishName:
+      typeof raw.englishName === "string" && raw.englishName.trim() ? raw.englishName.trim() : null,
+    year: rawYear,
     malId: raw.malId != null ? Number(raw.malId) || null : null,
     aniListId: raw.aniListId != null ? Number(raw.aniListId) || null : null,
     episodeCount: Number(raw.episodeCount) || null,
@@ -292,7 +467,84 @@ function normalizeSummary(raw: Record<string, any>): ShowSummary {
   };
 }
 
-export function searchShows(params: SearchParams): Promise<ShowsPage> {
+/**
+ * Hydrate the bounded in-memory live search index from already-warm caches
+ * (memory cache, summary cache, persisted localStorage API cache, and watch history).
+ */
+export function hydrateSearchIndexFromCache(): void {
+  const now = Date.now();
+  for (const [, entry] of summaryCache.entries()) {
+    indexShow(entry.value, now);
+  }
+  const ingestValue = (value: unknown) => {
+    if (!value || typeof value !== "object") return;
+    const obj = value as Record<string, unknown>;
+    if (Array.isArray(obj.shows)) {
+      indexShows(obj.shows as ShowSummary[], now);
+    } else if (typeof obj._id === "string" && typeof obj.name === "string") {
+      const seasonObj = obj.season as { year?: number | null } | null | undefined;
+      indexShow(
+        {
+          ...(obj as unknown as ShowSummary),
+          year:
+            typeof obj.year === "number"
+              ? obj.year
+              : typeof seasonObj?.year === "number"
+                ? seasonObj.year
+                : null,
+        },
+        now
+      );
+    }
+  };
+  for (const [, entry] of memCache.entries()) {
+    ingestValue(entry.value);
+  }
+  const persisted = readStore();
+  for (const key of Object.keys(persisted)) {
+    ingestValue(persisted[key]?.v);
+  }
+  try {
+    const rawHistory = localStorage.getItem("otaku-watch-history");
+    if (rawHistory) {
+      const parsed = JSON.parse(rawHistory) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item === "object" &&
+            typeof (item as { id?: unknown }).id === "string" &&
+            typeof (item as { title?: unknown }).title === "string"
+          ) {
+            const p = item as { id: string; title: string; thumbnail?: string | null };
+            indexShow(
+              {
+                _id: p.id,
+                name: p.title,
+                malId: null,
+                aniListId: null,
+                episodeCount: null,
+                thumbnail: p.thumbnail ?? null,
+                score: null,
+                type: "TV",
+                rating: null,
+                status: null,
+              },
+              now
+            );
+          }
+        }
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+export function searchShows(
+  params: SearchParams,
+  options: GqlRequestOptions = {}
+): Promise<ShowsPage> {
   const search: Record<string, unknown> = { denyEcchi: true };
   if (params.query) search.query = params.query;
   if (params.types) search.types = params.types;
@@ -306,15 +558,23 @@ export function searchShows(params: SearchParams): Promise<ShowsPage> {
 
   const key = `search:${JSON.stringify(search)}:${params.page ?? 1}:${params.limit ?? 24}`;
   const load = () =>
-    gql<{ shows: { pageInfo: { total: number }; edges: Record<string, any>[] } }>(SEARCH_QUERY, {
-      s: search,
-      page: params.page ?? 1,
-      limit: params.limit ?? 24,
-    }).then((d) => ({
-      total: d.shows.pageInfo?.total ?? 0,
-      shows: (d.shows.edges ?? []).filter((e) => e?._id).map(normalizeSummary),
-    }));
-  return params.sortBy === "Random" ? load() : cached(key, load);
+    gql<{ shows: { pageInfo: { total: number }; edges: Record<string, any>[] } }>(
+      SEARCH_QUERY,
+      {
+        s: search,
+        page: params.page ?? 1,
+        limit: params.limit ?? 24,
+      },
+      options.signal
+    ).then((d) => {
+      const page = {
+        total: d.shows.pageInfo?.total ?? 0,
+        shows: (d.shows.edges ?? []).filter((e) => e?._id).map(normalizeSummary),
+      };
+      indexShows(page.shows);
+      return page;
+    });
+  return params.sortBy === "Random" ? load() : cached(key, load, options.signal);
 }
 
 const DETAIL_QUERY = `
@@ -334,6 +594,121 @@ function asEpisodeDetails(value: unknown): EpisodeDetails {
     return { sub: arr(o.sub), dub: arr(o.dub), raw: arr(o.raw) };
   }
   return { sub: [], dub: [], raw: [] };
+}
+
+/**
+ * UPIRE `[1]` Episode Synthesizer for released Movies/OVAs/single-episode titles.
+ * When upstream returns an empty episode list despite released status, synthesize
+ * `["1"]` so stream resolution proceeds instead of failing early.
+ */
+export function synthesizeReleasedSingleEpisodes(params: {
+  format?: string | null;
+  status?: string | null;
+  episodes: EpisodeDetails;
+  episodeCount?: number | null;
+}): EpisodeDetails {
+  const hasAny =
+    params.episodes.sub.length > 0 ||
+    params.episodes.dub.length > 0 ||
+    params.episodes.raw.length > 0;
+  if (hasAny) return params.episodes;
+
+  const statusUpper = (params.status ?? "").trim().toUpperCase();
+  const isUnreleased =
+    statusUpper === "NOT_YET_RELEASED" ||
+    statusUpper === "UPCOMING" ||
+    statusUpper === "ANNOUNCED" ||
+    statusUpper === "CANCELLED";
+  if (isUnreleased) return params.episodes;
+
+  const formatUpper = (params.format ?? "").trim().toUpperCase();
+  const isSingleRelease =
+    formatUpper === "MOVIE" ||
+    formatUpper === "OVA" ||
+    formatUpper === "SPECIAL" ||
+    params.episodeCount === 1;
+
+  if (!isSingleRelease) return params.episodes;
+
+  return {
+    sub: ["1"],
+    dub: [],
+    raw: [],
+  };
+}
+
+export interface UnreleasedDetectionResult {
+  unreleased: boolean;
+  theatricalOnly: boolean;
+  reason: string | null;
+}
+
+/**
+ * Detect clearly unreleased or theatrical-only anime titles so WatchAnime can
+ * fail-fast with a crisp, helpful message instead of spinning through dead servers.
+ */
+export function detectUnreleasedOrTheatrical(
+  show: Pick<
+    ShowDetail,
+    "status" | "type" | "season" | "episodes" | "nextAiringEpisode" | "nextAiringEpisodeNumber" | "episodeCount"
+  > | null | undefined,
+  nowMs = Date.now()
+): UnreleasedDetectionResult {
+  if (!show) return { unreleased: false, theatricalOnly: false, reason: null };
+
+  const statusUpper = (show.status ?? "").trim().toUpperCase();
+  const typeUpper = (show.type ?? "").trim().toUpperCase();
+  const hasAnyEps =
+    (show.episodes?.sub?.length ?? 0) > 0 || (show.episodes?.dub?.length ?? 0) > 0;
+
+  if (
+    statusUpper === "NOT_YET_RELEASED" ||
+    statusUpper === "UPCOMING" ||
+    statusUpper === "ANNOUNCED"
+  ) {
+    const isMovie = typeUpper === "MOVIE";
+    return {
+      unreleased: true,
+      theatricalOnly: isMovie,
+      reason: isMovie
+        ? "This anime movie has not been released digitally yet. Check back after its home/streaming release."
+        : "This anime has not aired yet. Streams will appear automatically once Episode 1 premieres.",
+    };
+  }
+
+  if (
+    !hasAnyEps &&
+    show.nextAiringEpisodeNumber === 1 &&
+    typeof show.nextAiringEpisode === "number" &&
+    show.nextAiringEpisode * 1_000 > nowMs
+  ) {
+    const airDate = new Date(show.nextAiringEpisode * 1_000).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+    return {
+      unreleased: true,
+      theatricalOnly: typeUpper === "MOVIE",
+      reason: `Episode 1 premieres on ${airDate}. Streams will become available shortly after broadcast.`,
+    };
+  }
+
+  const currentYear = new Date(nowMs).getUTCFullYear();
+  if (
+    typeUpper === "MOVIE" &&
+    !hasAnyEps &&
+    show.season?.year &&
+    show.season.year > currentYear
+  ) {
+    return {
+      unreleased: true,
+      theatricalOnly: true,
+      reason: `Scheduled for ${show.season.year} theatrical release. No digital streams are available yet.`,
+    };
+  }
+
+  return { unreleased: false, theatricalOnly: false, reason: null };
 }
 
 function asSeason(value: unknown): ShowDetail["season"] {
@@ -397,35 +772,12 @@ const ANILIST_SEASON_INDEX: Record<string, number> = {
   FALL: 4,
 };
 
-async function getShowFromAniListKey(id: string): Promise<ShowDetail> {
-  const aniListId = Number(id.slice(3));
-  if (!Number.isSafeInteger(aniListId) || aniListId <= 0) {
-    throw new Error("Invalid AniList id");
-  }
-  const dossier = await getAniListDossier({ aniListId });
-  if (!dossier) throw new Error("Anime not found");
-
-  /* Opportunistically attach AllAnime catalog details with a tight 1.5s cap so
-     slow or challenged catalog responses never stall AniList playback. */
-  const withCap = <T,>(promise: Promise<T>, ms: number): Promise<T | null> =>
-    Promise.race([
-      promise.catch(() => null),
-      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), ms)),
-    ]);
-
-  const knownCatalog = getKnownCatalogId(aniListId);
-  const catalogId =
-    knownCatalog ??
-    (await withCap(
-      resolveShowByAniListId(aniListId, dossier.title, dossier.romajiTitle ?? undefined),
-      1_500
-    ));
-
-  let catalogDetail: ShowDetail | null = null;
-  if (catalogId && !catalogId.startsWith("al-")) {
-    catalogDetail = await withCap(getShow(catalogId), 1_500);
-  }
-
+function buildShowDetailFromDossier(
+  id: string,
+  dossier: AniListDossier,
+  catalogDetail: ShowDetail | null,
+  canonicalCatalogId?: string | null
+): ShowDetail {
   const primaryTitle = dossier.title;
   const secondaryRomaji =
     dossier.romajiTitle && dossier.romajiTitle !== primaryTitle
@@ -456,7 +808,7 @@ async function getShowFromAniListKey(id: string): Promise<ShowDetail> {
 
   return {
     _id: id,
-    canonicalCatalogId: catalogDetail?._id ?? null,
+    canonicalCatalogId: canonicalCatalogId ?? catalogDetail?._id ?? null,
     name: primaryTitle,
     englishName: secondaryRomaji,
     nativeName: dossier.nativeTitle ?? catalogDetail?.nativeName ?? null,
@@ -503,53 +855,502 @@ async function getShowFromAniListKey(id: string): Promise<ShowDetail> {
   };
 }
 
-export async function getShow(id: string): Promise<ShowDetail> {
-  const show = await loadShowDetail(id);
+function findCachedShowHint(
+  id: string
+): { aniListId?: number | null; malId?: number | null; title?: string | null } | null {
+  const inspect = (value: unknown): { aniListId?: number | null; malId?: number | null; title?: string | null } | null => {
+    if (!value || typeof value !== "object") return null;
+    const obj = value as Record<string, unknown>;
+    if (obj._id === id) {
+      return {
+        aniListId: typeof obj.aniListId === "number" ? obj.aniListId : null,
+        malId: typeof obj.malId === "number" ? obj.malId : null,
+        title: typeof obj.name === "string" ? obj.name : null,
+      };
+    }
+    if (Array.isArray(obj.shows)) {
+      for (const item of obj.shows) {
+        const hit = inspect(item);
+        if (hit) return hit;
+      }
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const hit = inspect(item);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  for (const [, entry] of memCache.entries()) {
+    const hit = inspect(entry.value);
+    if (hit) return hit;
+  }
+  const store = readStore();
+  for (const entry of Object.values(store)) {
+    const hit = inspect(entry?.v);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function getShowFromAniListKey(
+  id: string,
+  opts: { skipCatalogHydration?: boolean; canonicalCatalogId?: string | null } = {}
+): Promise<ShowDetail> {
+  const aniListId = Number(id.slice(3));
+  if (!Number.isSafeInteger(aniListId) || aniListId <= 0) {
+    throw new Error("Invalid AniList id");
+  }
+
+  /* Opportunistically attach AllAnime catalog details with a tight 1.5s cap so
+     slow or challenged catalog responses never stall AniList playback. */
+  const withCap = <T,>(promise: Promise<T>, ms: number): Promise<T | null> =>
+    Promise.race([
+      promise.catch(() => null),
+      new Promise<null>((resolve) => globalThis.setTimeout(() => resolve(null), ms)),
+    ]);
+
+  const knownCatalog = opts.skipCatalogHydration ? null : getKnownCatalogId(aniListId);
+
+  if (knownCatalog && !knownCatalog.startsWith("al-")) {
+    const [dossier, catalogDetail] = await Promise.all([
+      getAniListDossier({ aniListId }),
+      withCap(getShow(knownCatalog), 1_500),
+    ]);
+    if (!dossier) throw new Error("Anime not found");
+    return buildShowDetailFromDossier(id, dossier, catalogDetail);
+  }
+
+  const dossier = await getAniListDossier({ aniListId });
+  if (!dossier) throw new Error("Anime not found");
+
+  if (opts.skipCatalogHydration) {
+    return buildShowDetailFromDossier(
+      opts.canonicalCatalogId ?? id,
+      dossier,
+      null,
+      opts.canonicalCatalogId ?? null
+    );
+  }
+
+  /* No cached catalog ID yet: resolve the canonical catalog ID with a tight 1s
+     cap so list/tracking unification works on first visit, and warm the full
+     catalog detail in the background instead of blocking on a second serial RTT. */
+  const catalogId = await withCap(
+    resolveShowByAniListId(aniListId, dossier.title, dossier.romajiTitle ?? undefined),
+    1_000
+  );
+  const canonicalId = catalogId && !catalogId.startsWith("al-") ? catalogId : null;
+  if (canonicalId) {
+    void getShow(canonicalId).catch(() => null);
+  }
+
+  return buildShowDetailFromDossier(id, dossier, null, canonicalId);
+}
+
+async function fallbackShowFromAniList(id: string): Promise<ShowDetail | null> {
+  const knownAniListId = getKnownAniListId(id);
+  if (knownAniListId) {
+    return getShowFromAniListKey(`al-${knownAniListId}`, {
+      skipCatalogHydration: true,
+      canonicalCatalogId: id,
+    }).catch(() => null);
+  }
+
+  const hint = findCachedShowHint(id);
+  if (hint && (hint.aniListId || hint.malId || hint.title)) {
+    const dossier = await getAniListDossier({
+      aniListId: hint.aniListId,
+      malId: hint.malId,
+      search: hint.title,
+    }).catch(() => null);
+    if (dossier) {
+      return buildShowDetailFromDossier(id, dossier, null, id);
+    }
+  }
+
+  return null;
+}
+
+const ANILIST_RACE_GRACE_MS = 3_500;
+
+function persistShowIdentity(show: ShowDetail): void {
   const catalogId = show.canonicalCatalogId ?? (show._id.startsWith("al-") ? null : show._id);
   if (show.aniListId && catalogId) {
     saveIdMapping(show.aniListId, catalogId);
     reconcileListAlias(`al-${show.aniListId}`, catalogId);
   }
-  return show;
 }
 
-function loadShowDetail(id: string): Promise<ShowDetail> {
+async function fetchShowFromNetwork(id: string, signal?: AbortSignal): Promise<ShowDetail> {
   if (id.startsWith("al-")) {
-    return cached(`show:${id}`, () => getShowFromAniListKey(id));
+    return getShowFromAniListKey(id);
   }
-  return cached(`show:${id}`, () =>
-    gql<{ show: Record<string, unknown> | null }>(DETAIL_QUERY, { id }).then((d) => {
-      if (!d.show) throw new Error("Show not found");
-      const s = d.show as Record<string, any>;
-      const trailerRaw =
-        Array.isArray(s.prevideos) && s.prevideos.length ? String(s.prevideos[0]) : null;
-      const base = normalizeSummary(s);
-      return {
-        ...base,
-        englishName: (s.englishName as string) ?? null,
-        nativeName: (s.nativeName as string) ?? null,
-        description: stripHtml(s.description as string) || null,
-        banner: (s.banner as string) ?? null,
-        genres: Array.isArray(s.genres) ? (s.genres as string[]) : [],
-        studios: Array.isArray(s.studios) ? (s.studios as string[]) : [],
-        season: asSeason(s.season),
-        episodes: asEpisodeDetails(s.availableEpisodesDetail),
-        related: asRelated(s.relatedShows),
-        characters: asCharacters(s.characters),
-        themes: asThemes(s.musics),
-        trailerId: trailerRaw,
-      };
-    })
-  );
+
+  const knownAniListId = getKnownAniListId(id);
+  const hint = knownAniListId ? null : findCachedShowHint(id);
+  const canRaceAniList = Boolean(knownAniListId || hint?.aniListId || hint?.malId);
+
+  const primaryPromise = (async (): Promise<ShowDetail> => {
+    const d = await gql<{ show: Record<string, unknown> | null }>(DETAIL_QUERY, { id }, signal);
+    if (!d.show) throw new Error("Show not found");
+    const s = d.show as Record<string, any>;
+    const trailerRaw =
+      Array.isArray(s.prevideos) && s.prevideos.length ? String(s.prevideos[0]) : null;
+    const rawEpisodes = asEpisodeDetails(s.availableEpisodesDetail);
+    const base = normalizeSummary(s);
+    const episodes = synthesizeReleasedSingleEpisodes({
+      format: base.type,
+      status: base.status,
+      episodes: rawEpisodes,
+      episodeCount: base.episodeCount,
+    });
+    let malId = base.malId;
+    let aniListId = base.aniListId;
+
+    // Bi-directional AniList <-> MAL ID backfill when one ID is missing
+    if ((aniListId && !malId) || (malId && !aniListId)) {
+      try {
+        const backfill = await getAniListDossier({
+          aniListId: aniListId ?? undefined,
+          malId: malId ?? undefined,
+          search: base.name,
+        });
+        if (backfill) {
+          if (!malId && backfill.malId) malId = backfill.malId;
+          if (!aniListId && backfill.aniListId) aniListId = backfill.aniListId;
+        }
+      } catch {
+        /* best-effort backfill */
+      }
+    }
+
+    return {
+      ...base,
+      malId,
+      aniListId,
+      englishName: (s.englishName as string) ?? null,
+      nativeName: (s.nativeName as string) ?? null,
+      description: stripHtml(s.description as string) || null,
+      banner: (s.banner as string) ?? null,
+      genres: Array.isArray(s.genres) ? (s.genres as string[]) : [],
+      studios: Array.isArray(s.studios) ? (s.studios as string[]) : [],
+      season: asSeason(s.season),
+      episodes,
+      related: asRelated(s.relatedShows),
+      characters: asCharacters(s.characters),
+      themes: asThemes(s.musics),
+      trailerId: trailerRaw,
+    };
+  })();
+
+  if (!canRaceAniList) {
+    try {
+      return await primaryPromise;
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw err;
+      const fallback = await fallbackShowFromAniList(id);
+      if (fallback) return fallback;
+      throw err;
+    }
+  }
+
+  // When a known aniListId or malId exists, race AllAnime GraphQL against a
+  // bounded 3.5s soft deadline so slow/down AllAnime responses transparently
+  // fall back to getAniListDossier() without stalling WatchAnime.
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const raced = await Promise.race<ShowDetail | "timeout">([
+      primaryPromise,
+      new Promise<"timeout">((resolve) => {
+        graceTimer = globalThis.setTimeout(() => resolve("timeout"), ANILIST_RACE_GRACE_MS);
+      }),
+    ]);
+    if (graceTimer !== null) globalThis.clearTimeout(graceTimer);
+    if (raced !== "timeout") {
+      return raced;
+    }
+    const fallback = await fallbackShowFromAniList(id);
+    if (fallback) return fallback;
+    return await primaryPromise;
+  } catch (err) {
+    if (graceTimer !== null) globalThis.clearTimeout(graceTimer);
+    if (isAbortError(err) || signal?.aborted) throw err;
+    const fallback = await fallbackShowFromAniList(id);
+    if (fallback) return fallback;
+    throw err;
+  }
+}
+
+export async function getShow(id: string, options: GetShowOptions = {}): Promise<ShowDetail> {
+  if (options.signal?.aborted) throw createAbortError();
+  const key = `show:${id}`;
+  const now = Date.now();
+
+  // 1. Fresh memory hit
+  const freshMem = memCache.get(key, now) as ShowDetail | undefined;
+  if (freshMem !== undefined) {
+    persistShowIdentity(freshMem);
+    return freshMem;
+  }
+
+  // 2. Stale-while-revalidate: return stale memory or persisted localStorage hit
+  //    immediately while refreshing in the background.
+  const staleHit =
+    (memCache.get(key, now, true) as ShowDetail | undefined) ??
+    readPersistedCacheEntry<ShowDetail>(key);
+
+  if (staleHit !== undefined) {
+    persistShowIdentity(staleHit);
+    if (!cacheInflight.has(key)) {
+      const bg = fetchShowFromNetwork(id, options.signal)
+        .then((fresh) => {
+          writeCacheValue(key, fresh);
+          persistShowIdentity(fresh);
+          if (!options.signal?.aborted) {
+            options.onRevalidate?.(fresh);
+          }
+          return fresh;
+        })
+        .catch(() => staleHit)
+        .finally(() => {
+          cacheInflight.delete(key);
+        });
+      cacheInflight.set(key, bg);
+    }
+    return staleHit;
+  }
+
+  // 3. Cold load with caching & AniList fallback
+  const show = await cached(key, () => fetchShowFromNetwork(id, options.signal), options.signal);
+  persistShowIdentity(show);
+  indexShow({ ...show, year: show.season?.year ?? show.year ?? null });
+  return show;
 }
 
 const BATCH_QUERY = `
   query($ids: [String!]!) {
     showsWithIds(ids: $ids, search: { denyEcchi: true }) {
       ${SHOW_FIELDS}
+      englishName genres
     }
   }
 `;
+
+function normalizeLibrarySummary(raw: Record<string, any>): LibraryShowSummary {
+  const base = normalizeSummary(raw);
+  return {
+    ...base,
+    englishName: typeof raw.englishName === "string" && raw.englishName ? raw.englishName : null,
+    genres: Array.isArray(raw.genres)
+      ? raw.genres.filter((g: unknown): g is string => typeof g === "string")
+      : [],
+    canonicalCatalogId: base._id.startsWith("al-") ? null : base._id,
+  };
+}
+
+function toLibraryShowSummary(detail: ShowDetail, id = detail._id): LibraryShowSummary {
+  return {
+    _id: id,
+    name: detail.name,
+    englishName: detail.englishName ?? null,
+    malId: detail.malId ?? null,
+    aniListId: detail.aniListId ?? null,
+    episodeCount: detail.episodeCount ?? null,
+    thumbnail: detail.thumbnail ?? null,
+    score: detail.score ?? null,
+    type: detail.type ?? null,
+    rating: detail.rating ?? null,
+    status: detail.status ?? null,
+    nextAiringEpisode: detail.nextAiringEpisode ?? null,
+    nextAiringEpisodeNumber: detail.nextAiringEpisodeNumber ?? null,
+    genres: Array.isArray(detail.genres) ? detail.genres.slice() : [],
+    canonicalCatalogId:
+      detail.canonicalCatalogId ?? (detail._id.startsWith("al-") ? null : detail._id),
+  };
+}
+
+function buildLibrarySummaryFromAniList(
+  id: string,
+  item: AniListBatchSummary
+): LibraryShowSummary {
+  const primaryTitle = item.title;
+  const secondaryRomaji =
+    item.romajiTitle && item.romajiTitle !== primaryTitle ? item.romajiTitle : null;
+  return {
+    _id: id,
+    name: primaryTitle,
+    englishName: secondaryRomaji,
+    malId: item.malId,
+    aniListId: item.aniListId,
+    episodeCount: item.episodes,
+    thumbnail: item.cover,
+    score: item.score,
+    type: item.format ?? "TV",
+    rating: null,
+    status: item.status,
+    nextAiringEpisode: item.nextAiringEpisode?.airingAt ?? null,
+    nextAiringEpisodeNumber: item.nextAiringEpisode?.episode ?? null,
+    genres: item.genres.slice(),
+    canonicalCatalogId: getKnownCatalogId(item.aniListId),
+  };
+}
+
+/**
+ * Hydrate lightweight library summaries in chunked batches (`showsWithIds` for
+ * catalog IDs and AniList `Page { media(id_in: $ids) }` for `al-*` IDs).
+ * Warm cache hits are returned immediately; only omitted or failed IDs fall
+ * back to single-item `getShow` lookups.
+ */
+export async function getShowSummaries(
+  ids: string[],
+  options: GetShowSummariesOptions = {}
+): Promise<Map<string, LibraryShowSummary>> {
+  const result = new Map<string, LibraryShowSummary>();
+  if (ids.length === 0) return result;
+
+  const isCancelled = options.cancelled ?? (() => false);
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0 || isCancelled()) return result;
+
+  const now = Date.now();
+  const warmHits = new Map<string, LibraryShowSummary>();
+  const catalogIds: string[] = [];
+  const aniListIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    const cachedSummary = summaryCache.get(id, now);
+    if (cachedSummary) {
+      warmHits.set(id, cachedSummary);
+      result.set(id, cachedSummary);
+      continue;
+    }
+    const cachedDetail = memCache.get(`show:${id}`, now) as ShowDetail | undefined;
+    if (cachedDetail) {
+      const projected = toLibraryShowSummary(cachedDetail, id);
+      summaryCache.set(id, projected, now);
+      warmHits.set(id, projected);
+      result.set(id, projected);
+      continue;
+    }
+    if (id.startsWith("al-")) aniListIds.push(id);
+    else catalogIds.push(id);
+  }
+
+  if (warmHits.size > 0 && !isCancelled()) {
+    options.onBatch?.(new Map(warmHits));
+  }
+
+  const fallbackIds: string[] = [];
+
+  const hydrateCatalogChunks = async () => {
+    for (let i = 0; i < catalogIds.length && !isCancelled(); i += CATALOG_SUMMARY_BATCH_SIZE) {
+      const chunk = catalogIds.slice(i, i + CATALOG_SUMMARY_BATCH_SIZE);
+      try {
+        const data = await gql<{ showsWithIds: (Record<string, any> | null)[] | null }>(
+          BATCH_QUERY,
+          { ids: chunk }
+        );
+        if (isCancelled()) return;
+        const ts = Date.now();
+        const batch = new Map<string, LibraryShowSummary>();
+        const rows = Array.isArray(data.showsWithIds) ? data.showsWithIds : [];
+        for (const row of rows) {
+          if (!row || !row._id) continue;
+          const summary = normalizeLibrarySummary(row);
+          if (summary.aniListId && summary.canonicalCatalogId) {
+            saveIdMapping(summary.aniListId, summary.canonicalCatalogId);
+          }
+          summaryCache.set(summary._id, summary, ts);
+          indexShow(summary, ts);
+          result.set(summary._id, summary);
+          batch.set(summary._id, summary);
+        }
+        useConnectivity.getState().setOffline(false, false);
+        if (batch.size > 0 && !isCancelled()) {
+          options.onBatch?.(batch);
+        }
+        for (const id of chunk) {
+          if (!batch.has(id)) fallbackIds.push(id);
+        }
+      } catch {
+        for (const id of chunk) fallbackIds.push(id);
+      }
+    }
+  };
+
+  const hydrateAniListChunks = async () => {
+    for (let i = 0; i < aniListIds.length && !isCancelled(); i += ANILIST_SUMMARY_BATCH_SIZE) {
+      const chunk = aniListIds.slice(i, i + ANILIST_SUMMARY_BATCH_SIZE);
+      const validPairs: { key: string; numericId: number }[] = [];
+      for (const key of chunk) {
+        const numericId = Number(key.slice(3));
+        if (Number.isSafeInteger(numericId) && numericId > 0) {
+          validPairs.push({ key, numericId });
+        } else {
+          fallbackIds.push(key);
+        }
+      }
+      if (validPairs.length === 0) continue;
+
+      try {
+        const mediaById = await getAniListSummaries(validPairs.map((p) => p.numericId));
+        if (isCancelled()) return;
+        const ts = Date.now();
+        const batch = new Map<string, LibraryShowSummary>();
+        for (const { key, numericId } of validPairs) {
+          const item = mediaById.get(numericId);
+          if (!item) {
+            fallbackIds.push(key);
+            continue;
+          }
+          const summary = buildLibrarySummaryFromAniList(key, item);
+          summaryCache.set(key, summary, ts);
+          result.set(key, summary);
+          batch.set(key, summary);
+        }
+        if (batch.size > 0 && !isCancelled()) {
+          options.onBatch?.(batch);
+        }
+      } catch {
+        for (const { key } of validPairs) fallbackIds.push(key);
+      }
+    }
+  };
+
+  await Promise.all([hydrateCatalogChunks(), hydrateAniListChunks()]);
+
+  if (fallbackIds.length > 0 && !isCancelled()) {
+    await mapInBatches(
+      fallbackIds,
+      async (id) => {
+        if (isCancelled()) return null;
+        try {
+          const detail = await getShow(id);
+          if (isCancelled()) return null;
+          const summary = toLibraryShowSummary(detail, id);
+          summaryCache.set(id, summary, Date.now());
+          result.set(id, summary);
+          options.onBatch?.(new Map([[id, summary]]));
+          return summary;
+        } catch {
+          return null;
+        }
+      },
+      isCancelled
+    );
+  }
+
+  return result;
+}
 
 export function getRelatedShows(id: string): Promise<RelatedShow[]> {
   if (id.startsWith("al-")) {
@@ -692,7 +1493,7 @@ export function resolveShowByAniListId(
       return found;
     });
 
-  anilistIdCache.set(aniListId, promise);
+  setBoundedMapEntry(anilistIdCache, aniListId, promise, MAX_ANILIST_ID_CACHE);
   return promise;
 }
 

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 
-import aotPoster from "@/assets/aot.jpg";
-import deathNotePoster from "@/assets/deathnote.jpg";
-import demonSlayerPoster from "@/assets/demonslayer.jpg";
-import narutoPoster from "@/assets/naruto.jpg";
-import onePiecePoster from "@/assets/onepiece.jpg";
+import aotPoster from "@/assets/aot.webp";
+import deathNotePoster from "@/assets/deathnote.webp";
+import demonSlayerPoster from "@/assets/demonslayer.webp";
+import narutoPoster from "@/assets/naruto.webp";
+import onePiecePoster from "@/assets/onepiece.webp";
 
 /* ── inlined from lab/spring ──────────────────────── */
 /* ── one spring, for everything that settles ───────────────
@@ -1072,7 +1072,7 @@ export function Carousel({
 
   return (
     <div
-      className={`carousel ${held ? "is-held" : ""}`}
+      className={`carousel carousel-perf ${held ? "is-held" : ""}`}
       style={
         {
           "--corner": `${corner}px`,
@@ -1123,7 +1123,14 @@ export function Carousel({
                   tabIndex={i === front ? 0 : -1}
                   draggable={false}
                 >
-                  <img src={item.src} alt={item.name} loading="lazy" draggable={false} />
+                  <img
+                    src={item.src}
+                    alt={item.name}
+                    loading={i === front ? "eager" : "lazy"}
+                    decoding="async"
+                    fetchPriority={i === front ? "high" : "low"}
+                    draggable={false}
+                  />
                 </button>
               </div>
             </div>

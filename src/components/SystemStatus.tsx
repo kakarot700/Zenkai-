@@ -7,7 +7,8 @@ const SystemStatus: React.FC<{ className?: string; compact?: boolean }> = ({
   compact,
 }) => {
   const { status, catalog, servers, checkedAt, runChecks } = useApiHealth();
-  const okCount = servers.filter((s) => s.ok).length;
+  const measured = servers.filter((s) => s.measured);
+  const failedCount = measured.filter((s) => !s.ok).length;
 
   const dot =
     status === "online"
@@ -29,13 +30,15 @@ const SystemStatus: React.FC<{ className?: string; compact?: boolean }> = ({
 
   const label =
     status === "online"
-      ? "All hosts reachable"
+      ? measured.length > 0
+        ? "All active engines healthy"
+        : "Systems online"
       : status === "degraded"
-        ? `${servers.length - okCount} server${servers.length - okCount > 1 ? "s" : ""} unreachable`
+        ? `${failedCount} engine${failedCount > 1 ? "s" : ""} degraded`
         : status === "offline"
           ? catalog === false
             ? "Catalog unreachable"
-            : "Streaming hosts unreachable"
+            : "Streaming engines unavailable"
           : "Checking systems…";
 
   return (
@@ -43,7 +46,13 @@ const SystemStatus: React.FC<{ className?: string; compact?: boolean }> = ({
       onClick={() => void runChecks({ force: true })}
       title={[
         `Catalog: ${catalog === null ? "checking" : catalog ? "online" : "offline"}`,
-        ...servers.map((s) => `${s.label}: ${s.ok ? "reachable (playback unverified)" : "unreachable"}`),
+        ...servers.map((s) =>
+          !s.measured
+            ? `${s.label}: unmeasured`
+            : s.ok
+              ? `${s.label}: healthy${s.latency ? ` (${s.latency}ms)` : ""}`
+              : `${s.label}: degraded`
+        ),
         checkedAt ? `Last check ${new Date(checkedAt).toLocaleTimeString()}` : "",
         "Click to re-check",
       ]

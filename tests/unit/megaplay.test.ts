@@ -134,3 +134,29 @@ test("a rotated key falls back to the bundle, and an unreadable one is reported,
   });
   assert.equal((await resolveStream(EMBED, { fetchImpl: good.fetchImpl }))?.playlist, LIVE_PLAYLIST);
 });
+
+test("thumbnail tracks are excluded from subtitle tracks and returned in thumbnails", async () => {
+  const { fetchImpl } = fakeFetch({
+    "/lib/app.main.js": () => new Response(BUNDLE),
+    [EMBED]: () => new Response(`<div id="megaplay-player" data-id="176774"></div>`),
+    "getSources": () =>
+      new Response(
+        JSON.stringify({
+          enc: LIVE_ENC,
+          tracks: [
+            { file: "https://subs.test/en.vtt", label: "English", kind: "captions" },
+            { file: "http://insecure.test/thumb.vtt", kind: "thumbnails" },
+            { file: "https://cdn.test/thumbs.vtt", kind: "thumbnails" },
+            { file: "https://cdn.test/chapters.vtt", kind: "chapters" },
+          ],
+        }),
+        { status: 200 }
+      ),
+  });
+
+  const resolved = await resolveStream(EMBED, { fetchImpl, keys: LIVE_KEYS });
+  assert.ok(resolved);
+  assert.deepEqual(resolved.tracks, [{ url: "https://subs.test/en.vtt", label: "English" }]);
+  assert.equal(resolved.thumbnails, "https://cdn.test/thumbs.vtt");
+});
+

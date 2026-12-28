@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
 import SectionHeader from "./SectionHeader";
-import { getVoiceActors, type ShowDetail, type VoiceActor } from "@/server/allanime";
+import { getVoiceActors, type CharacterInfo, type ShowDetail, type VoiceActor } from "@/server/allanime";
 
 interface VoiceActorsRailProps {
   show: ShowDetail;
+  onSelectActor?: (va: VoiceActor) => void;
+  onSelectCharacter?: (character: CharacterInfo) => void;
 }
 
-const VoiceActorsRail: React.FC<VoiceActorsRailProps> = ({ show }) => {
+const VoiceActorsRail: React.FC<VoiceActorsRailProps> = ({
+  show,
+  onSelectActor,
+  onSelectCharacter,
+}) => {
   const [actors, setActors] = useState<Map<number, VoiceActor>>(new Map());
 
   // aggregate VA ids from main cast characters
@@ -60,28 +66,41 @@ const VoiceActorsRail: React.FC<VoiceActorsRailProps> = ({ show }) => {
       <div className="no-scrollbar flex gap-3 overflow-x-auto pb-2">
         {pairs.map(({ char, vaId }) => {
           const va = vaId ? actors.get(vaId) : undefined;
-          return (
-            <div
-              key={char.name}
-              className="w-40 shrink-0 overflow-hidden rounded-[22px] material-panel transition duration-300 hover:-translate-y-1 hover:ring-white/30 md:w-44"
-            >
+          const handleCardClick = () => {
+            if (va && onSelectActor) {
+              onSelectActor(va);
+            } else if (vaId && onSelectActor) {
+              onSelectActor({
+                aniListId: vaId,
+                name: char.name,
+                native: null,
+                language: "Japanese",
+                image: null,
+              });
+            } else if (onSelectCharacter) {
+              onSelectCharacter(char);
+            }
+          };
+          const interactive = Boolean((va || vaId) && onSelectActor) || Boolean(onSelectCharacter);
+          const cardBody = (
+            <>
               <div className="flex">
                 <div className="aspect-[3/4] w-1/2 overflow-hidden bg-white/10">
                   {char.image ? (
-                    <img src={char.image} alt={char.name} loading="lazy" className="h-full w-full object-cover" />
+                    <img src={char.image} alt={char.name} loading="lazy" className="h-full w-full object-cover" decoding="async" />
                   ) : (
                     <div className="h-full w-full" />
                   )}
                 </div>
                 <div className="aspect-[3/4] w-1/2 overflow-hidden bg-white/10">
                   {va?.image ? (
-                    <img src={va.image} alt={va.name} loading="lazy" className="h-full w-full object-cover" />
+                    <img src={va.image} alt={va.name} loading="lazy" className="h-full w-full object-cover" decoding="async" />
                   ) : (
                     <div className="flex h-full items-center justify-center text-lg text-white/45">🎙</div>
                   )}
                 </div>
               </div>
-              <div className="p-2.5">
+              <div className="p-2.5 text-left">
                 <p className="truncate text-[11px] font-bold text-white">{char.name}</p>
                 <p className="text-[9px] font-semibold uppercase tracking-wider text-white/50">{char.role}</p>
                 {va && (
@@ -91,6 +110,27 @@ const VoiceActorsRail: React.FC<VoiceActorsRailProps> = ({ show }) => {
                   </p>
                 )}
               </div>
+            </>
+          );
+          if (interactive) {
+            return (
+              <button
+                key={char.name}
+                type="button"
+                onClick={handleCardClick}
+                title={va ? `See where else you've heard ${va.name}` : `Explore ${char.name}`}
+                className="press w-40 shrink-0 cursor-pointer overflow-hidden rounded-[22px] material-panel transition duration-300 hover:-translate-y-1 hover:ring-white/30 md:w-44"
+              >
+                {cardBody}
+              </button>
+            );
+          }
+          return (
+            <div
+              key={char.name}
+              className="w-40 shrink-0 overflow-hidden rounded-[22px] material-panel transition duration-300 hover:-translate-y-1 hover:ring-white/30 md:w-44"
+            >
+              {cardBody}
             </div>
           );
         })}

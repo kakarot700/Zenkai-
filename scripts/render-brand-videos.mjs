@@ -32,7 +32,7 @@ mkdirSync(resolve(TMP_BASE, "logo"), { recursive: true });
 mkdirSync(resolve(TMP_BASE, "launch"), { recursive: true });
 
 const LOGO_FILES = {
-  obsidian: resolve(IMG_DIR, "zenkai_logo_obsidian_1797161398315.jpg"),
+  obsidian: resolve(IMG_DIR, "zenkai_logo_obsidian_1797161398315.webp"),
   harmony: resolve(IMG_DIR, "zenkai_logo_harmony_1797161394650.jpg"),
   prism: resolve(IMG_DIR, "zenkai_logo_prism_1797161398147.jpg"),
   tide: resolve(IMG_DIR, "zenkai_logo_tide_1797161396469.jpg"),
@@ -1477,7 +1477,12 @@ const server = createServer((req, res) => {
   const assetMatch = url.match(/^\/assets\/(obsidian|harmony|prism|tide|dusk|sakura)\.jpg$/);
   if (assetMatch) {
     const file = LOGO_FILES[assetMatch[1]];
-    res.writeHead(200, { "Content-Type": "image/jpeg" });
+    const contentType = file.endsWith(".webp")
+      ? "image/webp"
+      : file.endsWith(".png")
+        ? "image/png"
+        : "image/jpeg";
+    res.writeHead(200, { "Content-Type": contentType });
     res.end(readFileSync(file));
     return;
   }

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createAbortController } from "@/lib/browserCompat";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { AiOutlineLeft } from "react-icons/ai";
 import { BsDownload, BsFillPlayFill, BsLightningChargeFill } from "react-icons/bs";
-import OtakuPlayer, { type SkipMarker } from "@/components/OtakuPlayer";
+import OtakuPlayer, { type OtakuPlayerError, type SkipMarker } from "@/components/OtakuPlayer";
 import Footer from "@/components/Footer";
 import { BlackPill, Card, IconBadge, InfoRow, SuccessChip } from "@/components/ui";
 import { getMovie, movies } from "@/lib/movies";
@@ -38,6 +39,8 @@ const Watch = () => {
   const [resumeAt, setResumeAt] = useState<number | null>(null);
   const [startOffset, setStartOffset] = useState(0);
   const [saving, setSaving] = useState<number | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const push = useToasts((s) => s.push);
 
   const malId = data?.malId;
@@ -47,33 +50,38 @@ const Watch = () => {
     setMarkers([]);
     if (!malId) return;
     let alive = true;
-    fetch(`https://api.aniskip.com/v2/skip-times/${malId}/1?types=op&types=ed&episodeLength=25`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (!alive || !json?.found || !Array.isArray(json.results)) return;
-        const m: SkipMarker[] = [];
-        for (const r of json.results) {
-          const start = r.interval?.startTime;
-          const end = r.interval?.endTime;
-          if (typeof start === "number" && typeof end === "number" && end > start) {
-            m.push({
-              start,
-              end,
-              label: r.skipType === "op" ? "Opening" : r.skipType === "ed" ? "Ending" : "Intro",
-            });
-          }
-        }
-        setMarkers(m);
+    const controller = createAbortController();
+    void import("@/lib/aniskip")
+      .then(({ fetchAniSkipMarkers }) =>
+        fetchAniSkipMarkers({
+          malId,
+          ep: 1,
+          duration: 25,
+          signal: controller.signal,
+        })
+      )
+      .then((results) => {
+        if (!alive || !results.length) return;
+        setMarkers(
+          results.map((r) => ({
+            start: r.start,
+            end: r.end,
+            label: r.label,
+          }))
+        );
       })
       .catch(() => undefined);
     return () => {
       alive = false;
+      if (controller) controller.abort();
     };
   }, [malId]);
 
   useEffect(() => {
     setResumeAt(null);
     setStartOffset(0);
+    setPlaybackError(null);
+    setRetryNonce(0);
     if (!progressKey || autoStart) return;
     try {
       const saved = Number(deviceStorage.getItem(progressKey));
@@ -82,6 +90,21 @@ const Watch = () => {
       /* ignore */
     }
   }, [progressKey, autoStart]);
+
+  const onPlayerError = useCallback((err: OtakuPlayerError) => {
+    if (err.stalled) {
+      push("Stream is stalling — attempting to recover", "info");
+    }
+  }, [push]);
+
+  const onPlayerFatal = useCallback((err: OtakuPlayerError) => {
+    setPlaybackError(err.message);
+  }, []);
+
+  const retryPlayback = useCallback(() => {
+    setPlaybackError(null);
+    setRetryNonce((v) => v + 1);
+  }, []);
 
   const onProgress = useCallback(
     (t: number) => {
@@ -149,9 +172,9 @@ const Watch = () => {
   const next = queue[0];
 
   return (
-    <div className="min-h-screen pb-24">
+    <div className="watch-page min-h-screen pb-24">
       {/* top bar */}
-      <nav className="glass liquid-watch-nav sticky top-[calc(0.75rem+env(safe-area-inset-top,0px))] z-30 flex items-center gap-3 px-3 py-3 md:px-5">
+      <nav className="glass liquid-watch-nav sticky z-30 flex items-center gap-3 px-3 py-3 md:px-5">
         <button
           onClick={() => navigate("/")}
           aria-label="Back to home"
@@ -194,22 +217,52 @@ const Watch = () => {
 
       <main className="mx-auto mt-4 grid max-w-[1400px] gap-5 px-4 md:px-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-5">
-          <div className="relative overflow-hidden rounded-[28px] bg-black ring-1 ring-white/12">
+          <div className="otaku-player-wrap relative overflow-hidden rounded-[28px] bg-black ring-1 ring-white/12">
             <OtakuPlayer
-              key={`${data.id}-${startOffset}`}
+              key={`${data.id}-${startOffset}-${retryNonce}`}
               src={data.videoUrl}
               poster={data.thumbnailUrl}
               title={data.title}
               subtitleTracks={data.subtitles}
-              autoPlay={autoStart || startOffset > 0}
+              autoPlay={autoStart || startOffset > 0 || retryNonce > 0}
               initialTime={startOffset}
               onProgress={onProgress}
+              onError={onPlayerError}
+              onFatal={onPlayerFatal}
               skipMarkers={markers}
               onEnded={() => {
                 if (progressKey) deviceStorage.removeItem(progressKey);
                 if (autoNext && next) navigate(`/play/${next.id}`, { state: { autoStart: true } });
               }}
             />
+
+            {playbackError && (
+              <div
+                role="alert"
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/82 p-4 text-center"
+              >
+                <div className="card-light rise w-full max-w-[340px] rounded-[24px] p-6 text-center">
+                  <p className="text-[15px] font-semibold text-[var(--ink)]">
+                    Playback interrupted
+                  </p>
+                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--ink-soft)]">
+                    {playbackError}
+                  </p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-2">
+                    <BlackPill onClick={retryPlayback}>Retry playback</BlackPill>
+                    {next && (
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/play/${next.id}`, { state: { autoStart: true } })}
+                        className="press rounded-full bg-white/[0.06] px-4 py-2 text-[13px] font-semibold text-[var(--ink)] transition hover:bg-white/10"
+                      >
+                        Play next
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {resumeAt !== null && startOffset === 0 && (
               <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70">
@@ -238,52 +291,54 @@ const Watch = () => {
             )}
           </div>
 
-          <Card
-            title={data.title}
-            meta={`${data.year} · ${data.rating} · ${data.duration} episodes`}
-            badge={
-              <IconBadge tone="warm">
-                <BsFillPlayFill size={13} />
-              </IconBadge>
-            }
-          >
-            <p className="text-[13.5px] leading-relaxed text-[var(--ink-soft)]">{data.description}</p>
-            <div className="mt-3.5 flex flex-wrap gap-1.5">
-              {data.genre.split(" · ").map((g) => (
-                <span key={g} className="chip-dark">
-                  {g}
-                </span>
-              ))}
-            </div>
-            <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3.5">
-              <SuccessChip>CC in English & 日本語 · press C</SuccessChip>
-              {markers.length > 0 && <SuccessChip>OP/ED markers loaded</SuccessChip>}
-            </div>
-          </Card>
+          <div data-pip-hide="true" className="space-y-5">
+            <Card
+              title={data.title}
+              meta={`${data.year} · ${data.rating} · ${data.duration} episodes`}
+              badge={
+                <IconBadge tone="warm">
+                  <BsFillPlayFill size={13} />
+                </IconBadge>
+              }
+            >
+              <p className="text-[13.5px] leading-relaxed text-[var(--ink-soft)]">{data.description}</p>
+              <div className="mt-3.5 flex flex-wrap gap-1.5">
+                {data.genre.split(" · ").map((g) => (
+                  <span key={g} className="chip-dark">
+                    {g}
+                  </span>
+                ))}
+              </div>
+              <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3.5">
+                <SuccessChip>CC in English & 日本語 · press C</SuccessChip>
+                {markers.length > 0 && <SuccessChip>OP/ED markers loaded</SuccessChip>}
+              </div>
+            </Card>
 
-          <Card
-            title="Keyboard shortcuts"
-            meta="Works whenever the player is focused"
-            badge={
-              <IconBadge tone="ink">
-                <span className="text-[13px] font-bold">⌘</span>
-              </IconBadge>
-            }
-          >
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-3 lg:grid-cols-4">
-              {SHORTCUTS.map((s) => (
-                <div key={s.key} className="flex items-center justify-between gap-2 py-1">
-                  <span className="truncate text-[12.5px] text-[var(--ink-soft)]">{s.action}</span>
-                  <kbd className="shrink-0 rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink)]">
-                    {s.key}
-                  </kbd>
-                </div>
-              ))}
-            </div>
-          </Card>
+            <Card
+              title="Keyboard shortcuts"
+              meta="Works whenever the player is focused"
+              badge={
+                <IconBadge tone="ink">
+                  <span className="text-[13px] font-bold">⌘</span>
+                </IconBadge>
+              }
+            >
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-3 lg:grid-cols-4">
+                {SHORTCUTS.map((s) => (
+                  <div key={s.key} className="flex items-center justify-between gap-2 py-1">
+                    <span className="truncate text-[12.5px] text-[var(--ink-soft)]">{s.action}</span>
+                    <kbd className="shrink-0 rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink)]">
+                      {s.key}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
         </div>
 
-        <aside className="space-y-5">
+        <aside data-pip-hide="true" className="space-y-5">
           <Card
             title="Up next"
             meta={autoNext ? "Autoplay is on" : "Autoplay is off"}
@@ -302,7 +357,7 @@ const Watch = () => {
                   className="flex w-full items-center gap-3 rounded-[18px] px-3 py-2.5 text-left transition hover:bg-white/[0.04]"
                 >
                   <span className="relative aspect-video w-[86px] shrink-0 overflow-hidden rounded-[12px]">
-                    <img src={m.thumbnailUrl} alt="" className="h-full w-full object-cover" />
+                    <img src={m.thumbnailUrl} alt="" className="h-full w-full object-cover" decoding="async" />
                     <span className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition hover:opacity-100">
                       <BsFillPlayFill size={16} className="text-white" />
                     </span>

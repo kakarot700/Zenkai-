@@ -18,6 +18,8 @@ export interface UniversalExtraction {
   streams: string[];
   /** Extracted WebVTT / SRT subtitle tracks */
   tracks: ExtractedTrack[];
+  /** Optional WebVTT storyboard thumbnails URL */
+  thumbnails?: string | null;
   /** Optional intro/outro skip ranges */
   intro?: SkipSpan | null;
   outro?: SkipSpan | null;
@@ -154,8 +156,13 @@ export function extractStreamsFromHtml(html: string, baseOrigin?: string): Unive
   const seenTracks = new Set<string>();
   const nestedEmbeds: string[] = [];
   const seenEmbeds = new Set<string>();
+  let thumbnails: string | null = null;
   let intro: SkipSpan | null = null;
   let outro: SkipSpan | null = null;
+
+  const pushThumbnail = (candidate: string | null) => {
+    if (!thumbnails && candidate) thumbnails = candidate;
+  };
 
   const pushStream = (candidate: string | null) => {
     if (!candidate || seenStreams.has(candidate) || isLikelyAdOrAssetUrl(candidate)) return;
@@ -165,6 +172,10 @@ export function extractStreamsFromHtml(html: string, baseOrigin?: string): Unive
 
   const pushTrack = (candidate: string | null, labelHint?: string) => {
     if (!candidate || seenTracks.has(candidate)) return;
+    if (/(?:thumb|sprite|preview)/i.test(candidate) && /\.vtt(\?|$)/i.test(candidate)) {
+      pushThumbnail(candidate);
+      return;
+    }
     if (/(?:thumb|sprite|preview|bif|chapter)/i.test(candidate)) return;
     seenTracks.add(candidate);
     tracks.push({ url: candidate, label: inferTrackLabel(candidate, labelHint) });
@@ -197,10 +208,21 @@ export function extractStreamsFromHtml(html: string, baseOrigin?: string): Unive
       /\{[^{}]{0,260}?(?:["']?(?:file|url|src)["']?\s*:\s*["'](https?:\\?\/\\?\/[^"'\s<>]+?\.(?:vtt|srt)(?:\?[^"'\s<>]*)?)["'])[^{}]{0,260}?\}/gi;
     for (const match of source.matchAll(trackObjRegex)) {
       const block = match[0];
-      if (/thumbnails|chapters/i.test(block)) continue;
       const url = normalizeHttpsUrl(match[1], baseOrigin);
+      if (/thumbnails/i.test(block)) {
+        if (url && /\.vtt(\?|$)/i.test(url)) pushThumbnail(url);
+        continue;
+      }
+      if (/chapters/i.test(block)) continue;
       const labelMatch = block.match(/["']?(?:label|lang|language)["']?\s*:\s*["']([^"']{1,40})["']/i);
       pushTrack(url, labelMatch?.[1]);
+    }
+
+    // 2b. Explicit top-level thumbnails VTT field
+    const thumbFieldRegex =
+      /["']?thumbnails["']?\s*:\s*["'](https?:\\?\/\\?\/[^"'\s<>]+?\.vtt(?:\?[^"'\s<>]*)?)["']/gi;
+    for (const match of source.matchAll(thumbFieldRegex)) {
+      pushThumbnail(normalizeHttpsUrl(match[1], baseOrigin));
     }
 
     // 3. Structured player fields: "file":"...", "hls":"...", "hlsUrl":"...", "streamUrl":"...", "playlist":"..."
@@ -270,6 +292,7 @@ export function extractStreamsFromHtml(html: string, baseOrigin?: string): Unive
   return {
     streams,
     tracks,
+    ...(thumbnails ? { thumbnails } : {}),
     ...(intro ? { intro } : {}),
     ...(outro ? { outro } : {}),
     nestedEmbeds,

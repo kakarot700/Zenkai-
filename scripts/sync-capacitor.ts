@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
@@ -14,25 +14,71 @@ interface SyncOptions {
   runSync?: () => SyncResult;
 }
 
+const EXCLUDED_WEB_DIRS = [
+  ["downloads"],
+  ["assets", "aistudio"],
+  ["weights"],
+] as const;
+
+const EXCLUDED_WEB_FILES = [
+  ["og.png"],
+  ["icon-512.png"],
+  ["icon-maskable-512.png"],
+  ["apple-touch-icon.png"],
+] as const;
+
+const EXCLUDED_ASSET_FILE_PATTERNS = [
+  /^jassub-worker-.*\.wasm$/,
+  /^default-.*\.woff2$/,
+] as const;
+
 /**
- * Copy the website bundle into Android without copying versioned APK downloads.
- * Those files must remain in the website build, but embedding old APKs inside
- * every Android APK wastes tens of megabytes and serves no native-app purpose.
+ * Copy the website bundle into Android without copying non-app directories
+ * (versioned APK downloads, scratch media under `assets/aistudio`), web-only
+ * PWA/OpenGraph images, or heavy libass WASM/font blobs (`assRenderer.ts`
+ * falls back cleanly to `parseAssFallbackCues` on Android).
+ * Those paths are parked outside `dist/` during `cap sync android` and
+ * restored immediately afterwards, even if the sync fails.
  */
 export async function syncCapacitorWithoutBundledApks(options: SyncOptions = {}): Promise<void> {
   const root = resolve(options.root ?? process.cwd());
-  const webDownloads = join(root, "dist", "downloads");
-  const parkedDownloads = join(root, ".capacitor-downloads-staging");
+  const stagingRoot = join(root, ".capacitor-sync-staging");
   const nativeWebAssets = join(root, "android", "app", "src", "main", "assets", "public");
 
-  await rm(parkedDownloads, { recursive: true, force: true });
+  await rm(stagingRoot, { recursive: true, force: true });
   await rm(nativeWebAssets, { recursive: true, force: true });
 
-  let parked = false;
+  const parkedEntries: Array<{ original: string; parked: string }> = [];
+  const parkEntry = async (segments: readonly string[]): Promise<void> => {
+    const original = join(root, "dist", ...segments);
+    if (existsSync(original)) {
+      const parked = join(stagingRoot, ...segments);
+      await mkdir(dirname(parked), { recursive: true });
+      await rename(original, parked);
+      parkedEntries.push({ original, parked });
+    }
+  };
+
   try {
-    if (existsSync(webDownloads)) {
-      await rename(webDownloads, parkedDownloads);
-      parked = true;
+    for (const segments of EXCLUDED_WEB_DIRS) {
+      await parkEntry(segments);
+    }
+
+    for (const segments of EXCLUDED_WEB_FILES) {
+      await parkEntry(segments);
+    }
+
+    const distAssets = join(root, "dist", "assets");
+    if (existsSync(distAssets)) {
+      const entries = await readdir(distAssets, { withFileTypes: true });
+      for (const entry of entries) {
+        if (
+          entry.isFile() &&
+          EXCLUDED_ASSET_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))
+        ) {
+          await parkEntry(["assets", entry.name]);
+        }
+      }
     }
 
     const result = options.runSync
@@ -48,11 +94,12 @@ export async function syncCapacitorWithoutBundledApks(options: SyncOptions = {})
       throw new Error(`Capacitor sync failed (exit code ${String(result.status)})`);
     }
   } finally {
-    if (parked) {
-      await rm(webDownloads, { recursive: true, force: true });
-      await mkdir(dirname(webDownloads), { recursive: true });
-      await rename(parkedDownloads, webDownloads);
+    for (const { original, parked } of parkedEntries) {
+      await rm(original, { recursive: true, force: true });
+      await mkdir(dirname(original), { recursive: true });
+      await rename(parked, original);
     }
+    await rm(stagingRoot, { recursive: true, force: true });
   }
 }
 

@@ -26,11 +26,9 @@ const RemindButton: React.FC<RemindButtonProps> = ({
   activeLabel = "Reminded",
   className,
 }) => {
-  const reminders = useNotifications((s) => s.reminders);
+  const active = useNotifications((s) => Boolean(findReminderEntry(s.reminders, target)));
   const toggleReminder = useNotifications((s) => s.toggleReminder);
   const push = useToasts((s) => s.push);
-
-  const active = Boolean(findReminderEntry(reminders, target));
 
   const onClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();

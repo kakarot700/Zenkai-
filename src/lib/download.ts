@@ -16,7 +16,11 @@
 //  link when the answer is no, instead of pretending to save.
 // ─────────────────────────────────────────────────────────────
 
-import { isNativeDownloaderAvailable, saveBlobNative } from "./androidDownloader.js";
+import {
+  isNativeDownloaderAvailable,
+  saveBlobNative,
+  toNativeError,
+} from "./androidDownloader.js";
 
 /** Hosts that serve media as a file with permissive CORS. */
 const OPEN_FILE_HOSTS = new Set([
@@ -81,7 +85,7 @@ export function fileStem(
       .replace(/\s+/g, " ")
       .trim()
       .replace(/[. ]+$/, "")
-      .slice(0, 80)
+      .slice(0, 77)
       .replace(/[. ]+$/, "") || "Episode";
 
   const number = ep === null || ep === undefined || ep === "" ? "" : String(ep);
@@ -144,20 +148,31 @@ export async function saveUrl(
     // No readable stream or unknown size: a single blob, no progress.
     const blob = await response.blob();
     onProgress?.(100, "saving");
-    saveBlob(blob, filename);
+    await saveBlobAsync(blob, filename);
     onProgress?.(100, "done");
     return;
   }
 
   const blob = new Blob(chunks, { type });
-  saveBlob(blob, filename);
+  await saveBlobAsync(blob, filename);
   onProgress?.(100, "done");
 }
 
 /** Hand a finished blob to the browser's download manager (or Android Downloads in the APK). */
-export function saveBlob(blob: Blob, filename: string) {
+export function saveBlob(
+  blob: Blob,
+  filename: string,
+  onError?: (error: Error) => void
+) {
   if (isNativeDownloaderAvailable()) {
-    void saveBlobNative(blob, filename).catch(() => undefined);
+    void saveBlobNative(blob, filename).catch((error: unknown) => {
+      const normalized = toNativeError(error, "Could not save file to Android Downloads.");
+      if (onError) {
+        onError(normalized);
+      } else {
+        console.error("[Zenkai] Native download failed:", normalized.message);
+      }
+    });
     return "";
   }
   const href = URL.createObjectURL(blob);

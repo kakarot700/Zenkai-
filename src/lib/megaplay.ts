@@ -32,6 +32,8 @@ export interface ResolvedStream {
   playlist: string;
   /** subtitle files the player was given, with their labels */
   tracks: { url: string; label: string }[];
+  /** optional WebVTT storyboard thumbnails track */
+  thumbnails?: string | null;
   intro?: { start: number; end: number } | null;
   outro?: { start: number; end: number } | null;
 }
@@ -188,9 +190,11 @@ export async function resolveStream(
 
       const direct = playlistFrom(payload);
       if (direct) {
+        const { tracks, thumbnails } = trackList(payload);
         return {
           playlist: direct,
-          tracks: trackList(payload),
+          tracks,
+          ...(thumbnails ? { thumbnails } : {}),
           ...(intro ? { intro } : {}),
           ...(outro ? { outro } : {}),
         };
@@ -216,9 +220,14 @@ export async function resolveStream(
                 const decObj = (decrypted && typeof decrypted === "object" ? decrypted : {}) as Record<string, unknown>;
                 const finalIntro = intro ?? skipSpanFrom(decObj.intro);
                 const finalOutro = outro ?? skipSpanFrom(decObj.outro);
+                const parsedTracks = trackList(payload);
+                const decTracks = trackList(decObj);
+                const tracks = parsedTracks.tracks.length ? parsedTracks.tracks : decTracks.tracks;
+                const thumbnails = parsedTracks.thumbnails ?? decTracks.thumbnails;
                 return {
                   playlist,
-                  tracks: trackList(payload),
+                  tracks,
+                  ...(thumbnails ? { thumbnails } : {}),
                   ...(finalIntro ? { intro: finalIntro } : {}),
                   ...(finalOutro ? { outro: finalOutro } : {}),
                 };
@@ -236,13 +245,30 @@ export async function resolveStream(
   return null;
 }
 
-function trackList(payload: Record<string, any>): { url: string; label: string }[] {
-  const tracks = payload.tracks;
-  if (!Array.isArray(tracks)) return [];
-  return tracks
-    .filter((track) => typeof track?.file === "string")
-    .map((track) => ({
+function httpsUrl(value: unknown): string | null {
+  return typeof value === "string" && /^https:\/\//i.test(value.trim()) ? value.trim() : null;
+}
+
+function trackList(payload: Record<string, any>): {
+  tracks: { url: string; label: string }[];
+  thumbnails: string | null;
+} {
+  let thumbnails = httpsUrl(payload.thumbnails);
+  const raw = payload.tracks;
+  if (!Array.isArray(raw)) return { tracks: [], thumbnails };
+  const tracks: { url: string; label: string }[] = [];
+  for (const track of raw) {
+    if (typeof track?.file !== "string" || !track.file) continue;
+    const kind = typeof track.kind === "string" ? track.kind.trim().toLowerCase() : "";
+    if (kind === "thumbnails") {
+      if (!thumbnails) thumbnails = httpsUrl(track.file);
+      continue;
+    }
+    if (kind === "chapters") continue;
+    tracks.push({
       url: track.file as string,
       label: typeof track.label === "string" && track.label ? track.label : "Subtitles",
-    }));
+    });
+  }
+  return { tracks, thumbnails };
 }

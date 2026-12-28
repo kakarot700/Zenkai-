@@ -4,4 +4,11 @@
     <string name="title_activity_main">Zenkai</string>
     <string name="package_name">app.otaku.anime</string>
     <string name="custom_url_scheme">app.otaku.anime</string>
+    <string name="widget_zenkai_label">Zenkai Continue Watching</string>
+    <string name="widget_zenkai_description">Quick access to Continue Watching and Airing Today anime.</string>
+    <string name="widget_zenkai_header">ZENKAI · CONTINUE &amp; AIRING</string>
+    <string name="widget_continue_watching">Continue Watching</string>
+    <string name="widget_open_zenkai">Open Zenkai to pick an anime</string>
+    <string name="widget_airing_today">Airing Today</string>
+    <string name="widget_view_schedule">View today\'s anime schedule</string>
 </resources>

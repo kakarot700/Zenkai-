@@ -35,6 +35,7 @@ test("extractStreamsFromHtml extracts HLS, subtitles, and skip markers from inli
   assert.deepEqual(result.tracks, [
     { url: "https://cdn.stream.example/subs/en.vtt", label: "English" },
   ]);
+  assert.equal(result.thumbnails, "https://cdn.stream.example/thumbs.vtt");
   assert.deepEqual(result.intro, { start: 88, end: 178 });
   assert.deepEqual(result.outro, { start: 1310, end: 1400 });
 });

@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Process;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -46,18 +47,53 @@ public class ZenkaiNotificationsPlugin extends Plugin {
     private static final String CHANNEL_NAME = "Episode Alerts";
     private static final String CHANNEL_DESC = "Notifications for new anime episodes and reminders";
 
+    private volatile boolean channelEnsured = false;
+
     @Override
     public void load() {
-        ensureNotificationChannel();
+        super.load();
+        try {
+            final Context ctx = getContext();
+            if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || channelEnsured) {
+                return;
+            }
+            final Context appCtx = ctx.getApplicationContext();
+            Thread initThread = new Thread(() -> {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                } catch (Throwable ignored) {
+                    /* ignore in non-Android JVM environments */
+                }
+                try {
+                    ensureNotificationChannel(appCtx);
+                } catch (Throwable ignored) {
+                    /* Guard startup notification channel initialization */
+                }
+            }, "ZenkaiNotifChannelInit");
+            initThread.setDaemon(true);
+            initThread.start();
+        } catch (Throwable ignored) {
+            /* Do not crash app launch if OEM restricts thread spawn or notification setup */
+        }
     }
 
     private void ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (channelEnsured || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         Context ctx = getContext();
+        if (ctx != null) {
+            ensureNotificationChannel(ctx.getApplicationContext());
+        }
+    }
+
+    private void ensureNotificationChannel(Context ctx) {
+        if (channelEnsured || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         if (ctx == null) return;
         NotificationManager manager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) return;
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return;
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) {
+            channelEnsured = true;
+            return;
+        }
 
         NotificationChannel channel = new NotificationChannel(
             CHANNEL_ID,
@@ -67,6 +103,7 @@ public class ZenkaiNotificationsPlugin extends Plugin {
         channel.setDescription(CHANNEL_DESC);
         channel.enableVibration(true);
         manager.createNotificationChannel(channel);
+        channelEnsured = true;
     }
 
     private String resolvePermissionString() {

@@ -6,8 +6,24 @@
 //  manual hop-by-hop redirect validation), and same-origin CORS enforcement.
 // ─────────────────────────────────────────────────────────────
 
-export interface EdgeEnv {
+import {
+  createHeaderTimeoutController,
+  DEFAULT_HEADER_TIMEOUT_MS,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  wrapResponseWithIdleTimeout,
+  type HeaderTimeoutHandle,
+} from "../../src/server/streamTimeout";
+import type { QuotaEnvLike } from "../../src/server/mediaQuota";
+import {
+  isPrivateIp128,
+  normalizeClientQuotaKey,
+  rewritePlaylistText,
+} from "../../src/server/mediaFastPath";
+
+export interface EdgeEnv extends QuotaEnvLike {
   ALLOWED_RELAY_ORIGINS?: string;
+  MEDIA_HEADER_TIMEOUT_MS?: string;
+  MEDIA_IDLE_TIMEOUT_MS?: string;
 }
 
 export interface EdgeContext {
@@ -16,50 +32,27 @@ export interface EdgeContext {
   waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+/** Extracts and normalizes caller IP key for Cloudflare Pages Functions rate/byte limiting. */
+export function edgeCallerKey(request: Request): string {
+  for (const name of ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"]) {
+    const value = request.headers.get(name);
+    if (value && value.trim()) return normalizeClientQuotaKey(value);
+  }
+  return "anonymous";
+}
+
 export const EDGE_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const BLOCKED_HOSTNAME =
   /^(localhost|.*\.localhost|.*\.local|.*\.internal|metadata\.google\.internal|0\.0\.0\.0)$/i;
 
-/** Check whether a literal IPv4/IPv6 string points to loopback, LAN, or metadata ranges. */
+/** Check whether a literal IPv4/IPv6 string points to loopback, LAN, CGNAT, 128-bit IPv6 private/mapped, or metadata ranges. */
 export function isPrivateIpLiteral(raw: string): boolean {
-  const bare = raw.replace(/^\[|\]$/g, "").toLowerCase();
-  const ipv4 = bare.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b, c, d] = ipv4.slice(1).map(Number);
-    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
-  }
-  // IPv6 literal
-  if (bare.includes(":")) {
-    const mappedDotted = bare.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mappedDotted) return isPrivateIpLiteral(mappedDotted[1]);
-    const mappedHex = bare.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mappedHex) {
-      const hi = parseInt(mappedHex[1], 16);
-      const lo = parseInt(mappedHex[2], 16);
-      return isPrivateIpLiteral(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
-    }
-    return (
-      bare === "::" ||
-      bare === "::1" ||
-      bare.startsWith("::") ||
-      bare.startsWith("fc") ||
-      bare.startsWith("fd") ||
-      bare.startsWith("fe80") ||
-      bare.startsWith("ff")
-    );
+  const bare = raw.replace(/^\[|\]$/g, "").trim().toLowerCase();
+  if (!bare) return false;
+  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) || bare.includes(":")) {
+    return isPrivateIp128(bare);
   }
   return false;
 }
@@ -115,7 +108,8 @@ export function edgeBaseHeaders(request: Request, env?: EdgeEnv): Headers {
   const cors = edgeCorsFor(request, env);
   const headers = new Headers({
     "access-control-allow-origin": cors,
-    "access-control-expose-headers": "Content-Length, Content-Range, Content-Disposition, Content-Type",
+    "access-control-expose-headers":
+      "Content-Length, Content-Range, Accept-Ranges, Content-Disposition, Content-Type, Retry-After",
     "x-content-type-options": "nosniff",
   });
   if (cors !== "*") headers.set("vary", "origin");
@@ -129,7 +123,7 @@ export function edgePreflight(
 ): Response {
   const headers = edgeBaseHeaders(request, env);
   headers.set("access-control-allow-methods", methods);
-  headers.set("access-control-allow-headers", "Range, Accept, Content-Type");
+  headers.set("access-control-allow-headers", "Range, If-Range, Accept, Content-Type");
   headers.set("access-control-max-age", "86400");
   return new Response(null, { status: 204, headers });
 }
@@ -172,79 +166,252 @@ export function edgePlainHeaders(): Record<string, string> {
 }
 
 const MAX_REDIRECTS = 5;
+const EDGE_UPSTREAM_TIMEOUT_MS = DEFAULT_HEADER_TIMEOUT_MS;
+const EDGE_MAX_RETRIES = 3;
+const EDGE_RETRY_BASE_MS = 200;
+const EDGE_MAX_RETRY_BACKOFF_MS = 3_000;
+const EDGE_MAX_RETRY_AFTER_MS = 5_000;
+const EDGE_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+function readEdgeTimeoutMs(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseEdgeRetryAfterMs(raw: string | null, maxMs = EDGE_MAX_RETRY_AFTER_MS, now = Date.now()): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+    return Math.min(maxMs, seconds * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(maxMs, Math.max(0, dateMs - now));
+  }
+  return null;
+}
+
+function edgeRetryBackoffMs(
+  attempt: number,
+  response: Response,
+  baseMs: number,
+  maxRetryAfterMs: number
+): number {
+  if (response.status === 429) {
+    const retryAfter = parseEdgeRetryAfterMs(response.headers.get("retry-after"), maxRetryAfterMs);
+    if (retryAfter !== null) return Math.max(baseMs, retryAfter);
+  }
+  const exp = Math.min(EDGE_MAX_RETRY_BACKOFF_MS, baseMs * 2 ** Math.max(0, attempt - 1));
+  return Math.round(exp * (0.75 + Math.random() * 0.5));
+}
+
+function withEdgeRangeHeaders(
+  base: Record<string, string>,
+  range?: string | null,
+  ifRange?: string | null
+): Record<string, string> {
+  if (!range && !ifRange) return base;
+  const merged = { ...base };
+  if (range) merged.range = range;
+  if (ifRange) merged["if-range"] = ifRange;
+  return merged;
+}
+
+function edgeWaitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 async function fetchRedirectSafe(
   target: URL,
-  init: { method?: string; headers: Record<string, string>; signal?: AbortSignal | null }
-): Promise<Response> {
+  init: {
+    method?: string;
+    headers: Record<string, string>;
+    signal?: AbortSignal | null;
+    headerTimeoutMs: number;
+  }
+): Promise<{ response: Response; timeoutHandle: HeaderTimeoutHandle; finalUrl: URL }> {
+  const timeoutHandle = createHeaderTimeoutController(init.signal, init.headerTimeoutMs);
   let current: URL | null = target;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    if (!current || !edgeTargetUrl(current.toString())) {
-      throw new Error("A redirect left safe public https targets.");
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (!current || !edgeTargetUrl(current.toString())) {
+        throw new Error("A redirect left safe public https targets.");
+      }
+      const response: Response = await fetch(current.toString(), {
+        method: init.method ?? "GET",
+        redirect: "manual",
+        headers: init.headers,
+        signal: timeoutHandle.controller.signal,
+      });
+      if (response.status < 300 || response.status >= 400) {
+        timeoutHandle.clearHeaderTimeout();
+        return { response, timeoutHandle, finalUrl: current };
+      }
+      const location: string | null = response.headers.get("location");
+      if (!location) {
+        timeoutHandle.clearHeaderTimeout();
+        return { response, timeoutHandle, finalUrl: current };
+      }
+      await response.body?.cancel().catch(() => undefined);
+      try {
+        current = new URL(location, current);
+      } catch {
+        timeoutHandle.clearHeaderTimeout();
+        return { response, timeoutHandle, finalUrl: current };
+      }
     }
-    const response: Response = await fetch(current.toString(), {
-      method: init.method ?? "GET",
-      redirect: "manual",
-      headers: init.headers,
-      signal: init.signal ?? undefined,
+    throw new Error("Too many redirects.");
+  } catch (err) {
+    timeoutHandle.cleanup();
+    throw err;
+  }
+}
+
+export async function edgeFetchUpstreamWithFinalUrl(
+  target: URL,
+  init: {
+    method?: string;
+    signal?: AbortSignal | null;
+    timeoutMs?: number;
+    headerTimeoutMs?: number;
+    idleTimeoutMs?: number;
+    env?: EdgeEnv;
+    range?: string | null;
+    ifRange?: string | null;
+    maxRetries?: number;
+    retryBaseMs?: number;
+    maxRetryAfterMs?: number;
+  } = {}
+): Promise<{ response: Response; finalUrl: URL }> {
+  const method = init.method ?? "GET";
+  const headerTimeoutMs =
+    init.headerTimeoutMs ??
+    init.timeoutMs ??
+    readEdgeTimeoutMs(init.env?.MEDIA_HEADER_TIMEOUT_MS, EDGE_UPSTREAM_TIMEOUT_MS);
+  const idleTimeoutMs =
+    init.idleTimeoutMs ??
+    readEdgeTimeoutMs(init.env?.MEDIA_IDLE_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS);
+  const maxRetries = Math.max(0, init.maxRetries ?? EDGE_MAX_RETRIES);
+  const retryBaseMs = Math.max(1, init.retryBaseMs ?? EDGE_RETRY_BASE_MS);
+  const maxRetryAfterMs = Math.max(retryBaseMs, init.maxRetryAfterMs ?? EDGE_MAX_RETRY_AFTER_MS);
+
+  const finalize = (attempt: {
+    response: Response;
+    timeoutHandle: HeaderTimeoutHandle;
+    finalUrl: URL;
+  }): { response: Response; finalUrl: URL } => {
+    if (method === "HEAD" || !attempt.response.body) {
+      attempt.timeoutHandle.cleanup();
+      return { response: attempt.response, finalUrl: attempt.finalUrl };
+    }
+    const wrapped = wrapResponseWithIdleTimeout(attempt.response, {
+      idleTimeoutMs,
+      onTimeout: (err) => {
+        if (!attempt.timeoutHandle.controller.signal.aborted) {
+          attempt.timeoutHandle.controller.abort(err);
+        }
+      },
+      onComplete: () => {
+        attempt.timeoutHandle.cleanup();
+      },
     });
-    if (response.status < 300 || response.status >= 400) return response;
-    const location: string | null = response.headers.get("location");
-    if (!location) return response;
-    await response.body?.cancel().catch(() => undefined);
+    return { response: wrapped, finalUrl: attempt.finalUrl };
+  };
+
+  let activeHeaders = withEdgeRangeHeaders(edgeUpstreamHeaders(target), init.range, init.ifRange);
+  let current = await fetchRedirectSafe(target, {
+    method,
+    headers: activeHeaders,
+    signal: init.signal,
+    headerTimeoutMs,
+  });
+  if (current.response.ok) return finalize(current);
+
+  if (current.response.status === 401 || current.response.status === 403) {
+    current.timeoutHandle.cleanup();
+    await current.response.body?.cancel().catch(() => undefined);
     try {
-      current = new URL(location, current);
+      activeHeaders = withEdgeRangeHeaders(edgePlainHeaders(), init.range, init.ifRange);
+      const plain = await fetchRedirectSafe(target, {
+        method,
+        headers: activeHeaders,
+        signal: init.signal,
+        headerTimeoutMs,
+      });
+      if (plain.response.ok || !EDGE_RETRYABLE_STATUSES.has(plain.response.status)) {
+        return finalize(plain);
+      }
+      current = plain;
     } catch {
-      return response;
+      return finalize(current);
     }
   }
-  throw new Error("Too many redirects.");
+
+  for (
+    let attempt = 1;
+    attempt <= maxRetries && EDGE_RETRYABLE_STATUSES.has(current.response.status);
+    attempt += 1
+  ) {
+    const delayMs = edgeRetryBackoffMs(attempt, current.response, retryBaseMs, maxRetryAfterMs);
+    current.timeoutHandle.cleanup();
+    await current.response.body?.cancel().catch(() => undefined);
+    try {
+      await edgeWaitWithSignal(delayMs, init.signal);
+      current = await fetchRedirectSafe(target, {
+        method,
+        headers: activeHeaders,
+        signal: init.signal,
+        headerTimeoutMs,
+      });
+      if (current.response.ok) return finalize(current);
+    } catch {
+      return finalize(current);
+    }
+  }
+
+  return finalize(current);
 }
 
 export async function edgeFetchUpstream(
   target: URL,
-  init: { method?: string; signal?: AbortSignal | null } = {}
+  init: Parameters<typeof edgeFetchUpstreamWithFinalUrl>[1] = {}
 ): Promise<Response> {
-  const method = init.method ?? "GET";
-  const first = await fetchRedirectSafe(target, {
-    method,
-    headers: edgeUpstreamHeaders(target),
-    signal: init.signal,
-  });
-  if (first.ok || (first.status !== 401 && first.status !== 403)) return first;
-  try {
-    return await fetchRedirectSafe(target, {
-      method,
-      headers: edgePlainHeaders(),
-      signal: init.signal,
-    });
-  } catch {
-    return first;
-  }
+  const { response } = await edgeFetchUpstreamWithFinalUrl(target, init);
+  return response;
 }
 
 export function edgeRewritePlaylist(text: string, base: URL): string {
-  const relay = (raw: string): string => {
-    const absolute = new URL(raw, base).toString();
-    return `/api/media?u=${encodeURIComponent(absolute)}`;
-  };
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return line;
-      if (trimmed.startsWith("#")) {
-        return line.replace(/URI="([^"]+)"/g, (_match, uri: string) => `URI="${relay(uri)}"`);
-      }
-      return relay(trimmed);
-    })
-    .join("\n");
+  return rewritePlaylistText(text, base);
 }
 
 export function edgeDisguisedMediaType(body: ArrayBuffer): "video/mp2t" | "video/mp4" | null {
   const bytes = new Uint8Array(body);
   if (bytes.byteLength >= 376 && bytes[0] === 0x47 && bytes[188] === 0x47) {
     return "video/mp2t";
+  }
+  // Some CDNs prepend a small fake PNG/JPG header before MPEG-TS packets.
+  const scanLimit = Math.min(1024, bytes.byteLength - 377);
+  for (let offset = 1; offset <= scanLimit; offset += 1) {
+    if (bytes[offset] === 0x47 && bytes[offset + 188] === 0x47 && bytes[offset + 376] === 0x47) {
+      return "video/mp2t";
+    }
   }
   if (bytes.byteLength >= 12) {
     const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);

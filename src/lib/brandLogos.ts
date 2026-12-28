@@ -1,4 +1,4 @@
-import obsidianLogo from "@/assets/images/zenkai_logo_obsidian_1797161398315.jpg";
+import obsidianLogo from "@/assets/images/zenkai_logo_obsidian_1797161398315.webp";
 import type { GlassWallpaper } from "@/lib/glassPreferences";
 
 export interface BrandLogoEdition {
@@ -25,7 +25,7 @@ export const BRAND_LOGO: BrandLogoEdition = {
   id: "obsidian",
   editionName: "Liquid Chrome",
   image: obsidianLogo,
-  favicon: "/logos/icon-obsidian.png",
+  favicon: "/icon-192.png",
   themeColor: "#000000",
   stageBackground: "#000000",
   accentPrimary: "#3b82f6",

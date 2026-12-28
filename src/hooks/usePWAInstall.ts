@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
+import { subscribeMediaQuery } from "@/lib/browserCompat";
 import {
   detectPlatform,
   getInstallActionMode,
@@ -107,12 +108,12 @@ export function usePWAInstallLifecycle(): void {
 
     window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
     window.addEventListener("appinstalled", handleAppInstalled);
-    standaloneQuery.addEventListener("change", handleDisplayChange);
+    const unsubscribeDisplayChange = subscribeMediaQuery(standaloneQuery, handleDisplayChange);
 
     return () => {
       window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
       window.removeEventListener("appinstalled", handleAppInstalled);
-      standaloneQuery.removeEventListener("change", handleDisplayChange);
+      unsubscribeDisplayChange();
     };
   }, [setDeferredPrompt, setIsInstalled]);
 }

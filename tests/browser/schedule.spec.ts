@@ -54,7 +54,7 @@ test("Home uses the current season and an actual top-rated query", async ({ app,
     if (s?.sortBy === "Trending") return edges([show("trend", "Trending fixture")]);
   } });
   await expect(page.getByText("Top rated", { exact: true }).locator("..").getByText("Top-rated fixture")).toBeVisible();
-  expect(seasons).toContain("Winter 2028");
+  await expect.poll(() => seasons).toContain("Winter 2028");
   await go(page, "/schedule");
   await expect(page.getByRole("tablist", { name: "Broadcast days" })).toBeVisible();
 });

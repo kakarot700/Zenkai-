@@ -8,7 +8,8 @@ import {
   type ServerHealth,
   type StreamLang,
 } from "@/server/stream";
-import { autoFailureAllowed, chooseSource } from "@/lib/sourceChoice";
+import { autoFailureAllowed, chooseSource, MAX_AUTO_FAILURES } from "@/lib/sourceChoice";
+import { recordAutoServerFailure } from "@/lib/autoServer";
 
 /** Probe results and failed frames belong to one episode/track only. A pin
  * is a preference: never silently request a different audio track for it. */
@@ -37,12 +38,9 @@ export function usePlaybackSource(
     setAttempt({ key, failed: [] });
     setStalled(false);
     if (ep === null) return;
-    // When Otaku's Own Player handles playback via /api/source, avoid firing 19
-    // concurrent cross-origin embed pings unless the user manually clicked Rescan.
-    if (skipProbe && revision === 0) {
-      setScan({ key, results: [] });
-      return;
-    }
+    // `probeServers` now reads runtime EWMA telemetry with zero synthetic
+    // third-party requests, so always hydrate ranking telemetry even when
+    // `skipProbe` is set.
     probeServers({ malId, aniListId }, ep, lang)
       .then((rows) => { if (alive) setScan({ key, results: rows }); })
       .catch(() => { if (alive) setScan({ key, results: [] }); });
@@ -68,12 +66,16 @@ export function usePlaybackSource(
     );
   }, [key, choice.latch]);
 
-  /* One automatic move per failure, up to the cap. Past the cap this does
-     nothing on purpose: the next move has to be the viewer's. */
+  const distinctFamilies = new Set(capable.map((server) => server.family)).size;
+  const failoverBudget = Math.max(MAX_AUTO_FAILURES, Math.min(distinctFamilies, capable.length));
+
+  /* One automatic move per failure across independent engine families, up to
+     the budget. Past the cap this stops guessing and lets the viewer choose. */
   const fail = useCallback(
     (force = false) => {
       if (!activeId) return;
-      if (!force && !autoFailureAllowed(failed.length)) {
+      recordAutoServerFailure(activeId);
+      if (!force && !autoFailureAllowed(failed.length, failoverBudget)) {
         setStalled(true);
         return;
       }
@@ -83,16 +85,23 @@ export function usePlaybackSource(
         return tried.includes(activeId) ? previous : { key, failed: [...tried, activeId] };
       });
     },
-    [activeId, failed.length, key]
+    [activeId, failed.length, failoverBudget, key]
   );
 
-  const selectMode = (value: string) => {
-    setAttempt({ key, failed: [] });
-    setStalled(false);
-    setLatch({ key, id: value });
-    setPin(value);
-    savePreferredServer(value);
-  };
+  const selectMode = useCallback(
+    (value: string) => {
+      setAttempt({ key, failed: [] });
+      setStalled(false);
+      setLatch({ key, id: value === "auto" ? null : value });
+      setPin(value);
+      savePreferredServer(value);
+    },
+    [key]
+  );
+
+  const rescan = useCallback(() => {
+    setRevision((v) => v + 1);
+  }, []);
 
   /** The viewer's own "try another": not a guess, so the cap does not apply. */
   const allowNext = useCallback(() => {
@@ -117,6 +126,6 @@ export function usePlaybackSource(
     fail,
     allowNext,
     selectMode,
-    rescan: () => setRevision((v) => v + 1),
+    rescan,
   };
 }

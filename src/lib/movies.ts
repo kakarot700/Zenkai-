@@ -1,8 +1,8 @@
-import aotPoster from "@/assets/aot.jpg";
-import deathNotePoster from "@/assets/deathnote.jpg";
-import demonSlayerPoster from "@/assets/demonslayer.jpg";
-import narutoPoster from "@/assets/naruto.jpg";
-import onePiecePoster from "@/assets/onepiece.jpg";
+import aotPoster from "@/assets/aot.webp";
+import deathNotePoster from "@/assets/deathnote.webp";
+import demonSlayerPoster from "@/assets/demonslayer.webp";
+import narutoPoster from "@/assets/naruto.webp";
+import onePiecePoster from "@/assets/onepiece.webp";
 
 import aotEn from "@/assets/subs/attack-on-titan.en.vtt?raw";
 import aotJa from "@/assets/subs/attack-on-titan.ja.vtt?raw";

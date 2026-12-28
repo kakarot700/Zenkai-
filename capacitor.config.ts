@@ -10,9 +10,13 @@ const config: CapacitorConfig = {
     cleartext: true,
   },
   android: {
-    allowMixedContent: true,
+    allowMixedContent: false,
     backgroundColor: "#000000",
-    captureInput: true,
+    // Keep Chromium WebView's native InputConnection for full Android IME
+    // compatibility (autocorrect, swipe typing, CJK composition, autofill).
+    // Android TV D-Pad navigation uses dispatchKeyEvent and is unaffected.
+    captureInput: false,
+    minWebViewVersion: 64,
     webContentsDebuggingEnabled: false,
   },
 };

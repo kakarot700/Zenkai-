@@ -17,10 +17,11 @@
     "test:e2e": "npm run build && playwright test",
     "icons": "node scripts/generate-icons.mjs",
     "bundle": "node scripts/bundle-report.mjs",
+    "compat:audit": "node scripts/compat-audit.mjs",
     "android:sync": "npm run build && tsx scripts/sync-capacitor.ts",
     "android:open": "npx cap open android",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
-    "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test"
+    "check": "npm run typecheck && npm run typecheck:tests && npm run typecheck:api && npm run lint && npm test && npm run build && npm run compat:audit"
   },
   "dependencies": {
     "@capacitor/android": "^7",
@@ -32,6 +33,7 @@
     "clsx": "2.1.1",
     "driver.js": "^1.14.0",
     "hls.js": "^1.7.5",
+    "jassub": "1.8.8",
     "mux.js": "^7.1.1",
     "react": "19.2.6",
     "react-dom": "19.2.6",

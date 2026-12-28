@@ -27,7 +27,7 @@ const RelatedRail: React.FC<RelatedRailProps> = ({ related }) => {
                   alt={show.name}
                   loading="lazy"
                   className="h-full w-full object-cover transition duration-500 group-hover:scale-110"
-                />
+                  decoding="async" />
               ) : (
                 <div className="flex h-full items-center justify-center p-2 text-center text-[11px] text-white/55">
                   {show.name}

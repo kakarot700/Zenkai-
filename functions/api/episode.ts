@@ -8,13 +8,13 @@ import {
   edgeJson,
   edgePreflight,
   edgeTargetUrl,
-  edgeUpstreamHeaders,
   type EdgeContext,
 } from "./_shared";
+import type { DiskSink } from "../../src/lib/diskSink";
 import { saveEpisode, type TimeRange } from "../../src/lib/episodeDownload";
 import { shiftVtt } from "../../src/lib/subtitles";
 
-const SEGMENTS_IN_FLIGHT = 36;
+export const SEGMENTS_IN_FLIGHT = 5;
 const MAX_BYTES = 180 * 1024 * 1024;
 
 const clamp = (raw: string | null): number | null => {
@@ -34,11 +34,39 @@ const edgeFetch: typeof fetch = async (input, init) => {
   const target = edgeTargetUrl(url);
   if (!target) throw new Error("Blocked non-public URL.");
   const extra = init?.headers as Record<string, string> | undefined;
-  if (extra && Object.keys(extra).length) {
-    return fetch(target.toString(), { ...init, redirect: "manual", headers: { ...edgeUpstreamHeaders(target), ...extra } });
-  }
-  return edgeFetchUpstream(target, { method: init?.method ?? "GET", signal: init?.signal });
+  const range = extra?.range ?? extra?.Range ?? null;
+  const ifRange = extra?.["if-range"] ?? extra?.["If-Range"] ?? null;
+  return edgeFetchUpstream(target, {
+    method: init?.method ?? "GET",
+    signal: init?.signal,
+    range,
+    ifRange,
+  });
 };
+
+export function buildEdgeEpisodeOptions(params: {
+  mediaUrl: string;
+  basename: string;
+  range: TimeRange | null;
+  subtitleUrl: string | null;
+  signal?: AbortSignal;
+}): Parameters<typeof saveEpisode>[0] {
+  return {
+    embedUrl: "",
+    mediaUrl: params.mediaUrl,
+    basename: params.basename,
+    range: params.range,
+    subtitleUrl: params.subtitleUrl,
+    concurrency: SEGMENTS_IN_FLIGHT,
+    minConcurrency: SEGMENTS_IN_FLIGHT,
+    maxConcurrency: SEGMENTS_IN_FLIGHT,
+    adaptive: false,
+    maxBytes: MAX_BYTES,
+    onlyMp4: true,
+    fetchImpl: edgeFetch,
+    signal: params.signal,
+  };
+}
 
 export async function onRequest(context: EdgeContext): Promise<Response> {
   const { request, env } = context;
@@ -95,7 +123,7 @@ export async function onRequest(context: EdgeContext): Promise<Response> {
   if (url.searchParams.get("only") === "vtt") {
     if (!subtitle) return new Response("A subtitle URL is required.", { status: 400, headers });
     try {
-      const response = await edgeFetch(subtitle.toString());
+      const response = await edgeFetch(subtitle.toString(), { signal: request.signal });
       const text = shiftVtt(await response.text(), range?.start ?? 0);
       headers.set("content-type", "text/vtt; charset=utf-8");
       headers.set("content-disposition", disposition(`${stem}${range ? " - clip" : ""}.vtt`));
@@ -106,26 +134,109 @@ export async function onRequest(context: EdgeContext): Promise<Response> {
     }
   }
 
-  try {
-    const built = await saveEpisode({
-      embedUrl: "",
-      mediaUrl: playlist.toString(),
-      basename: stem,
-      range,
-      subtitleUrl: subtitle?.toString() ?? null,
-      maxConcurrency: SEGMENTS_IN_FLIGHT,
-      maxBytes: MAX_BYTES,
-      onlyMp4: true,
-      fetchImpl: edgeFetch,
-    });
-    const file = built.files[0];
-    headers.set("content-type", file.blob.type || "video/mp4");
-    headers.set("content-length", String(file.blob.size));
-    headers.set("content-disposition", disposition(file.name));
+  if (url.searchParams.get("stream") === "1") {
+    // Bounded-window ReadableStream streaming: avoids buffering the entire 180 MB
+    // episode inside Cloudflare's 128 MB isolate RAM limit.
+    const streamFilename = `${stem}${range ? " - clip" : ""}.mp4`;
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>(
+      undefined,
+      { highWaterMark: 4 },
+      { highWaterMark: 4 }
+    );
+    const writer = writable.getWriter();
+    let streamedBytes = 0;
+    let sinkClosed = false;
+
+    const edgeStreamingSink: DiskSink = {
+      tier: "sw-stream",
+      filename: streamFilename,
+      mimeType: "video/mp4",
+      supportsRandomAccess: false,
+      get bytesWritten() {
+        return streamedBytes;
+      },
+      async write(chunk) {
+        if (sinkClosed || !chunk.byteLength) return;
+        streamedBytes += chunk.byteLength;
+        if (streamedBytes > MAX_BYTES) {
+          throw new Error("Episode exceeded maximum streaming size.");
+        }
+        await writer.write(chunk);
+      },
+      async writeAt(_offset, chunk) {
+        await this.write(chunk);
+      },
+      async finalize() {
+        if (!sinkClosed) {
+          sinkClosed = true;
+          await writer.close().catch(() => undefined);
+        }
+        return {
+          tier: "sw-stream",
+          filename: streamFilename,
+          bytes: streamedBytes,
+          savedToDisk: true,
+          blob: null,
+          cleanup: async () => undefined,
+        };
+      },
+      async abort() {
+        if (!sinkClosed) {
+          sinkClosed = true;
+          await writer.abort(new Error("Download aborted")).catch(() => undefined);
+        }
+      },
+    };
+
+    const buildPromise = saveEpisode({
+      ...buildEdgeEpisodeOptions({
+        mediaUrl: playlist.toString(),
+        basename: stem,
+        range,
+        subtitleUrl: subtitle?.toString() ?? null,
+        signal: request.signal,
+      }),
+      diskSink: edgeStreamingSink,
+    })
+      .then(async (built) => {
+        if (!sinkClosed) {
+          if (streamedBytes === 0 && built.files[0]?.blob) {
+            const reader = built.files[0].blob.stream().getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength) await writer.write(value);
+            }
+          }
+          sinkClosed = true;
+          await writer.close().catch(() => undefined);
+        }
+      })
+      .catch(async (err) => {
+        if (!sinkClosed) {
+          sinkClosed = true;
+          await writer.abort(err).catch(() => undefined);
+        }
+      });
+
+    context.waitUntil?.(buildPromise);
+    headers.set("content-type", "video/mp4");
+    headers.set("content-disposition", disposition(streamFilename));
     headers.set("cache-control", "no-store");
-    headers.set("x-episode-container", built.container);
-    headers.set("x-episode-height", built.height === null ? "unknown" : String(built.height));
-    return new Response(file.blob.stream(), { status: 200, headers });
+    return new Response(readable, { status: 200, headers });
+  }
+
+  let built;
+  try {
+    built = await saveEpisode(
+      buildEdgeEpisodeOptions({
+        mediaUrl: playlist.toString(),
+        basename: stem,
+        range,
+        subtitleUrl: subtitle?.toString() ?? null,
+        signal: request.signal,
+      })
+    );
   } catch (problem) {
     headers.set("content-type", "text/plain; charset=utf-8");
     return new Response(
@@ -133,4 +244,13 @@ export async function onRequest(context: EdgeContext): Promise<Response> {
       { status: 502, headers }
     );
   }
+
+  const file = built.files[0];
+  headers.set("content-type", file.blob.type || "video/mp4");
+  headers.set("content-length", String(file.blob.size));
+  headers.set("content-disposition", disposition(file.name));
+  headers.set("cache-control", "no-store");
+  headers.set("x-episode-container", built.container);
+  headers.set("x-episode-height", built.height === null ? "unknown" : String(built.height));
+  return new Response(file.blob.stream(), { status: 200, headers });
 }

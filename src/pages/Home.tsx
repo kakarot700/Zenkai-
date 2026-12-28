@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BsArrowRepeat,
@@ -16,18 +16,23 @@ import {
   BsStarFill,
 } from "react-icons/bs";
 import AnimeCard from "@/components/AnimeCard";
+import BecauseYouLovedRail from "@/components/BecauseYouLovedRail";
+import CatchUpInboxCard from "@/components/CatchUpInboxCard";
+import { SmartFilterBar, VibePicker } from "@/components/DiscoveryControls";
 import Footer from "@/components/Footer";
+import HomeHeroSearch from "@/components/HomeHeroSearch";
 import Img from "@/components/Img";
+import RelativeAiringLabel from "@/components/RelativeAiringLabel";
 import RemindButton from "@/components/RemindButton";
 import Reveal from "@/components/Reveal";
-import TrendingCarousel from "@/components/TrendingCarousel";
 import Row from "@/components/Row";
+
+const TrendingCarousel = lazy(() => import("@/components/TrendingCarousel"));
 import SectionHeader from "@/components/SectionHeader";
 import {
   ActionCard,
   BlackPill,
   Card,
-  Composer,
   GhostPill,
   IconBadge,
   ListRow,
@@ -35,18 +40,32 @@ import {
   PosterSkeleton,
   SuccessChip,
 } from "@/components/ui";
+import { useBoundaryNowSec } from "@/hooks/useBoundaryNowSec";
 import useConnectivity from "@/lib/connectivity";
-import useUserList from "@/lib/userlist";
+import { claimSpeculativeWarmSlot, preloadWatchBundle } from "@/lib/routePreload";
+import useUserList, { listIds } from "@/lib/userlist";
+import {
+  applySmartFilters,
+  buildTasteProfile,
+  computeTasteMatch,
+  DEFAULT_SMART_FILTERS,
+  filterShowsByVibe,
+  getVibePreset,
+  type SmartFilterState,
+  type TasteProfile,
+  type TasteShowLike,
+  type VibeId,
+} from "@/lib/tasteEngine";
 import {
   GENRES,
+  getShowSummaries,
   searchShows,
+  type LibraryShowSummary,
   type SearchParams,
   type ShowSummary,
 } from "@/server/allanime";
 import {
-  buildScheduleDays,
   formatBroadcastTime,
-  formatRelativeAiring,
   formatReleaseWindow,
   getUpcomingAnime,
   getWeeklySchedule,
@@ -54,6 +73,7 @@ import {
   type ScheduleItem,
   type UpcomingAnime,
 } from "@/server/schedule";
+import { createAbortController } from "@/lib/browserCompat";
 import { getWatchProgress } from "@/server/stream";
 
 /* ── data helpers ──────────────────────────────────────────── */
@@ -66,14 +86,16 @@ function useRail(params: SearchParams, limit = 18) {
 
   useEffect(() => {
     let alive = true;
+    const controller = createAbortController();
     setLoading(true);
     setError(false);
-    searchShows({ ...params, limit })
+    searchShows({ ...params, limit }, { signal: controller.signal })
       .then((p) => alive && setShows(p.shows))
       .catch(() => alive && setError(true))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -81,20 +103,34 @@ function useRail(params: SearchParams, limit = 18) {
   return { shows, loading, error };
 }
 
-function Rail({
+const Rail = memo(function Rail({
   title,
   to,
   params,
   limit = 18,
+  smartFilters,
+  tasteProfile,
+  vibeId = null,
 }: {
   title: string;
   to?: string;
   params: SearchParams;
   limit?: number;
+  smartFilters?: SmartFilterState;
+  tasteProfile?: TasteProfile;
+  vibeId?: VibeId | null;
 }) {
+  const entries = useUserList((s) => s.entries);
   const { shows, loading, error } = useRail(params, limit);
   if (error && shows.length === 0) return null;
-  const items = shows.filter((s) => s.thumbnail).slice(0, limit);
+  let items = shows.filter((s) => s.thumbnail);
+  if (vibeId) {
+    items = filterShowsByVibe(items, vibeId);
+  }
+  if (smartFilters) {
+    items = applySmartFilters(items, smartFilters, entries);
+  }
+  items = items.slice(0, limit);
   if (!loading && items.length === 0) return null;
 
   return (
@@ -104,15 +140,31 @@ function Rail({
           ? Array.from({ length: 7 }).map((_, i) => (
               <PosterSkeleton key={i} className="w-36 shrink-0 md:w-44" />
             ))
-          : items.map((s) => (
-              <div key={s._id} className="w-36 shrink-0 md:w-44">
-                <AnimeCard show={s} />
-              </div>
-            ))}
+          : items.map((s, idx) => {
+              const match = tasteProfile
+                ? computeTasteMatch(
+                    {
+                      ...s,
+                      genres: params.genres ? params.genres.split(",") : undefined,
+                    } as TasteShowLike,
+                    tasteProfile
+                  )
+                : null;
+              return (
+                <div key={s._id} className="w-36 shrink-0 md:w-44">
+                  <AnimeCard show={s} priority={idx < 4} tasteMatch={match?.percent ?? null} />
+                </div>
+              );
+            })}
       </Row>
     </Reveal>
   );
-}
+});
+
+const TOP_SHOW_PARAMS: SearchParams = { sortBy: "Top" };
+const RECENTLY_UPDATED_PARAMS: SearchParams = { sortBy: "Latest_Update" };
+const NEW_RELEASES_PARAMS: SearchParams = { sortBy: "Recent" };
+const TOP_MOVIES_PARAMS: SearchParams = { types: "Movie", sortBy: "Popular" };
 
 const greetingFor = (h: number) =>
   h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -121,31 +173,76 @@ const greetingFor = (h: number) =>
 
 export default function Home() {
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
   const [trending, setTrending] = useState<ShowSummary[]>([]);
   const [schedule, setSchedule] = useState<ScheduleItem[]>([]);
   const [upcomingPremieres, setUpcomingPremieres] = useState<UpcomingAnime[]>([]);
   const [continueWatching] = useState(getWatchProgress);
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [belowFoldReady, setBelowFoldReady] = useState(false);
   const offline = useConnectivity((s) => s.offline);
   const servedFromCache = useConnectivity((s) => s.servedFromCache);
+
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => setBelowFoldReady(true));
+    return () => window.cancelAnimationFrame(id);
+  }, []);
 
   const entries = useUserList((s) => s.entries);
   const watched = useUserList((s) => s.watched);
   const events = useUserList((s) => s.events);
+  const listedIds = useMemo(() => listIds(entries), [entries]);
+  const [libraryShows, setLibraryShows] = useState<Map<string, LibraryShowSummary>>(new Map());
+  const [selectedVibe, setSelectedVibe] = useState<VibeId | null>(null);
+  const [smartFilters, setSmartFilters] = useState<SmartFilterState>(DEFAULT_SMART_FILTERS);
 
   useEffect(() => {
-    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
-    return () => window.clearInterval(t);
-  }, []);
+    let alive = true;
+    if (listedIds.length === 0) {
+      setLibraryShows(new Map());
+      return;
+    }
+    void getShowSummaries(listedIds.slice(0, 60), {
+      cancelled: () => !alive,
+    }).then((resolved) => {
+      if (alive) setLibraryShows(resolved);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [listedIds]);
+
+  const tasteProfile = useMemo(
+    () => buildTasteProfile(entries, libraryShows as Map<string, TasteShowLike>),
+    [entries, libraryShows]
+  );
+
+  const activeVibePreset = useMemo(() => getVibePreset(selectedVibe), [selectedVibe]);
+  const vibeRailParams = useMemo<SearchParams | null>(() => {
+    if (!activeVibePreset) return null;
+    return {
+      genres: activeVibePreset.genres.length > 0 ? activeVibePreset.genres[0] : undefined,
+      sortBy: activeVibePreset.sortBy,
+    };
+  }, [activeVibePreset]);
+
+  const scheduleBoundaries = useMemo(
+    () => schedule.flatMap((e) => [e.airingAt + 120, e.airingAt + 15 * 60]),
+    [schedule]
+  );
+  const nowSec = useBoundaryNowSec(scheduleBoundaries);
 
   const dayStart = new Date(nowSec * 1000).setHours(0, 0, 0, 0);
   const today = new Date(dayStart);
+  const todayYear = today.getFullYear();
   const season = (["Winter", "Spring", "Summer", "Fall"] as const)[Math.floor(today.getMonth() / 3)];
-  const { shows: topShows } = useRail({ sortBy: "Top" }, 1);
+  const thisSeasonParams = useMemo<SearchParams>(
+    () => ({ season, year: todayYear, sortBy: "Popular" }),
+    [season, todayYear]
+  );
+  const { shows: topShows } = useRail(TOP_SHOW_PARAMS, 1);
   useEffect(() => {
     let alive = true;
-    searchShows({ sortBy: "Trending", dateRangeStart: 1, limit: 12 })
+    const controller = createAbortController();
+    searchShows({ sortBy: "Trending", dateRangeStart: 1, limit: 12 }, { signal: controller.signal })
       .then((p) => alive && setTrending(p.shows.filter((s) => s.thumbnail)))
       .catch(() => undefined);
     getWeeklySchedule()
@@ -156,6 +253,7 @@ export default function Home() {
       .catch(() => undefined);
     return () => {
       alive = false;
+      controller.abort();
     };
   }, [dayStart]);
 
@@ -177,11 +275,6 @@ export default function Home() {
     [navigate]
   );
 
-  const submit = () => {
-    const q = query.trim();
-    navigate(q ? `/browse?q=${encodeURIComponent(q)}` : "/surprise");
-  };
-
   const activity = useMemo(() => {
     const uniqueEps = new Set<string>();
     for (const [key, list] of Object.entries(watched)) {
@@ -194,7 +287,14 @@ export default function Home() {
     return { episodes, titles, days, hours: Math.round((episodes * 24) / 60) };
   }, [entries, watched, events]);
 
-  const todayBounds = useMemo(() => buildScheduleDays(new Date(dayStart))[0], [dayStart]);
+  const todayBounds = useMemo(() => {
+    const end = new Date(dayStart);
+    end.setHours(23, 59, 59, 999);
+    return {
+      startSec: Math.floor(dayStart / 1000),
+      endSec: Math.floor(end.getTime() / 1000),
+    };
+  }, [dayStart]);
   const airingToday = useMemo(
     () =>
       schedule.filter(
@@ -244,14 +344,7 @@ export default function Home() {
             <h1 className="mx-auto mt-3 text-white">
               What do you want to watch?
             </h1>
-            <div data-tour="home-search" className="home-hero__composer mx-auto w-full rounded-full">
-              <Composer
-                value={query}
-                onChange={setQuery}
-                onSubmit={submit}
-                placeholder="Search anime titles…"
-              />
-            </div>
+            <HomeHeroSearch />
 
             <div className="home-hero__filters flex flex-wrap justify-center gap-2">
               {quickFilters.map((c) => (
@@ -327,6 +420,9 @@ export default function Home() {
             />
           </section>
 
+          {/* ── catch-up inbox ── */}
+          <CatchUpInboxCard shows={libraryShows} schedule={schedule} className="mt-5" />
+
           {/* ── continue watching ── */}
           {continueWatching.length > 0 && (
             <div className="mt-5">
@@ -348,26 +444,39 @@ export default function Home() {
                 className="rise"
               >
                 <div className="px-2 pb-2">
-                  {continueWatching.slice(0, 4).map((p) => (
-                    <ListRow
-                      key={`${p.id}-${p.ep}`}
-                      thumb={p.poster}
-                      title={p.title}
-                      meta={`Episode ${p.ep} · ${p.lang.toUpperCase()}`}
-                      className="cursor-pointer"
-                      onClick={() => navigate(`/watch/${p.id}/${p.ep}?lang=${p.lang}`)}
-                      right={
-                        <BlackPill
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate(`/watch/${p.id}/${p.ep}?lang=${p.lang}`);
-                          }}
-                        >
-                          Resume
-                        </BlackPill>
-                      }
-                    />
-                  ))}
+                  {continueWatching.slice(0, 4).map((p) => {
+                    const warmContinue = () => {
+                      if (!claimSpeculativeWarmSlot(`cw:${p.id}:${p.ep}`)) return;
+                      preloadWatchBundle();
+                    };
+                    return (
+                      <div
+                        key={`${p.id}-${p.ep}`}
+                        onPointerEnter={warmContinue}
+                        onTouchStart={warmContinue}
+                        onFocus={warmContinue}
+                      >
+                        <ListRow
+                          thumb={p.poster}
+                          title={p.title}
+                          meta={`Episode ${p.ep} · ${p.lang.toUpperCase()}`}
+                          className="cursor-pointer"
+                          onClick={() => navigate(`/watch/${p.id}/${p.ep}?lang=${p.lang}`)}
+                          right={
+                            <BlackPill
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                preloadWatchBundle();
+                                navigate(`/watch/${p.id}/${p.ep}?lang=${p.lang}`);
+                              }}
+                            >
+                              Resume
+                            </BlackPill>
+                          }
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </Card>
             </div>
@@ -375,7 +484,9 @@ export default function Home() {
 
           {/* ── trending carousel ── */}
           <div className="mt-5">
-            <TrendingCarousel fallback={trending} />
+            <Suspense fallback={null}>
+              <TrendingCarousel fallback={trending} />
+            </Suspense>
           </div>
 
           {/* ── for you ── */}
@@ -387,7 +498,13 @@ export default function Home() {
                 description={`${last.title} · episode ${last.ep} (${last.lang.toUpperCase()})`}
                 action={
                   <button
-                    onClick={() => navigate(`/watch/${last.id}/${last.ep}?lang=${last.lang}`)}
+                    onPointerEnter={() => preloadWatchBundle()}
+                    onTouchStart={() => preloadWatchBundle()}
+                    onFocus={() => preloadWatchBundle()}
+                    onClick={() => {
+                      preloadWatchBundle();
+                      navigate(`/watch/${last.id}/${last.ep}?lang=${last.lang}`);
+                    }}
                     className="press glass-strong inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-white/25"
                   >
                     <BsFillPlayFill size={12} />
@@ -414,7 +531,11 @@ export default function Home() {
             {nextUp ? (
               <ActionCard
                 icon={<BsClock size={14} />}
-                title={`${nextUp.title} ${formatRelativeAiring(nextUp.airingAt, nowSec).text}`}
+                title={
+                  <>
+                    {nextUp.title} <RelativeAiringLabel airingAt={nextUp.airingAt} />
+                  </>
+                }
                 description={`Episode ${nextUp.episode} · ${formatBroadcastTime(nextUp.airingAt)}`}
                 action={
                   <div className="flex flex-wrap items-center gap-2">
@@ -511,9 +632,7 @@ export default function Home() {
                 className="rise"
               >
                 <div className="divide-y divide-white/[0.06] px-2 pb-2">
-                  {displaySlots.map((slot) => {
-                    const rel = formatRelativeAiring(slot.airingAt, nowSec);
-                    return (
+                  {displaySlots.map((slot) => (
                       <div
                         key={slot.key}
                         className="flex items-center gap-3 rounded-[16px] px-2.5 py-2.5 transition hover:bg-white/[0.04]"
@@ -537,7 +656,7 @@ export default function Home() {
                               <span className="text-white/25">·</span>
                               <span>{formatBroadcastTime(slot.airingAt)}</span>
                               <span className="chip-dark px-2 py-0 text-[10px]">
-                                {rel.text}
+                                <RelativeAiringLabel airingAt={slot.airingAt} />
                               </span>
                             </span>
                           </span>
@@ -555,8 +674,7 @@ export default function Home() {
                           }}
                         />
                       </div>
-                    );
-                  })}
+                  ))}
                 </div>
               </Card>
             )}
@@ -571,6 +689,8 @@ export default function Home() {
                   <img
                     src={topRated.thumbnail ?? undefined}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     className="h-[74px] w-[52px] shrink-0 rounded-[12px] object-cover"
                   />
                   <div className="min-w-0">
@@ -598,119 +718,162 @@ export default function Home() {
         </div>
 
         {/* ══════════════ rails ══════════════ */}
-        <div className="mt-16 space-y-10">
-          {upcomingPremieres.length > 0 && (
-            <Reveal>
-              <Row title="Upcoming premieres" to="/schedule?tab=upcoming">
-                {upcomingPremieres.map((item) => (
-                  <div
-                    key={item.key}
-                    className="card-light flex w-[272px] shrink-0 gap-3 rounded-[22px] p-3 transition hover:ring-1 hover:ring-white/20 sm:w-[300px]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void openScheduleTarget(item)}
-                      className="relative aspect-[2/3] w-[82px] shrink-0 overflow-hidden rounded-[14px]"
-                    >
-                      <Img src={item.cover} alt={item.title} className="h-full w-full" />
-                    </button>
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <span className="inline-flex w-fit items-center gap-1 rounded-full bg-[var(--accent)]/16 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                        <BsCalendarEvent size={9} />
-                        {formatReleaseWindow(item)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void openScheduleTarget(item)}
-                        className="mt-1.5 text-left"
+        {belowFoldReady && (
+          <>
+            <div className="mt-14 space-y-10">
+              {/* Taste-Aware Vibe Picker & Smart Filters */}
+              <div className="space-y-3 rounded-[24px] border border-white/[0.08] bg-white/[0.03] p-4">
+                <VibePicker selected={selectedVibe} onChange={setSelectedVibe} />
+                <SmartFilterBar filters={smartFilters} onChange={setSmartFilters} />
+              </div>
+
+              {activeVibePreset && vibeRailParams && (
+                <Rail
+                  title={`Vibe: ${activeVibePreset.label}`}
+                  to={
+                    activeVibePreset.genres[0]
+                      ? `/browse?genres=${encodeURIComponent(activeVibePreset.genres[0])}&sort=${activeVibePreset.sortBy}`
+                      : `/browse?sort=${activeVibePreset.sortBy}`
+                  }
+                  params={vibeRailParams}
+                  smartFilters={smartFilters}
+                  tasteProfile={tasteProfile}
+                  vibeId={activeVibePreset.id}
+                />
+              )}
+
+              <BecauseYouLovedRail
+                libraryShows={libraryShows}
+                tasteProfile={tasteProfile}
+                smartFilters={smartFilters}
+              />
+
+              {upcomingPremieres.length > 0 && (
+                <Reveal>
+                  <Row title="Upcoming premieres" to="/schedule?tab=upcoming">
+                    {upcomingPremieres.map((item) => (
+                      <div
+                        key={item.key}
+                        className="card-light flex w-[272px] shrink-0 gap-3 rounded-[22px] p-3 transition hover:ring-1 hover:ring-white/20 sm:w-[300px]"
                       >
-                        <p className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-[var(--ink)] transition hover:text-[var(--accent)]">
-                          {item.title}
-                        </p>
-                      </button>
-                      <p className="mt-0.5 truncate text-[11px] text-[var(--ink-soft)]">
-                        {[item.format, item.studio].filter(Boolean).join(" · ") || "Upcoming"}
-                      </p>
-                      <div className="mt-auto pt-2.5">
-                        <RemindButton
-                          variant="pill"
-                          label="Notify me"
-                          activeLabel="Notifying"
-                          target={{
-                            catalogId: item.catalogId,
-                            aniListId: item.aniListId,
-                            malId: item.malId,
-                            title: item.title,
-                            altTitle: item.altTitle,
-                            cover: item.cover,
-                            nextEpisode: 1,
-                            nextAiringAt: item.airingAt,
-                          }}
-                        />
+                        <button
+                          type="button"
+                          onClick={() => void openScheduleTarget(item)}
+                          className="relative aspect-[2/3] w-[82px] shrink-0 overflow-hidden rounded-[14px]"
+                        >
+                          <Img src={item.cover} alt={item.title} className="h-full w-full" />
+                        </button>
+                        <div className="flex min-w-0 flex-1 flex-col">
+                          <span className="inline-flex w-fit items-center gap-1 rounded-full bg-[var(--accent)]/16 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                            <BsCalendarEvent size={9} />
+                            {formatReleaseWindow(item)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void openScheduleTarget(item)}
+                            className="mt-1.5 text-left"
+                          >
+                            <p className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-[var(--ink)] transition hover:text-[var(--accent)]">
+                              {item.title}
+                            </p>
+                          </button>
+                          <p className="mt-0.5 truncate text-[11px] text-[var(--ink-soft)]">
+                            {[item.format, item.studio].filter(Boolean).join(" · ") || "Upcoming"}
+                          </p>
+                          <div className="mt-auto pt-2.5">
+                            <RemindButton
+                              variant="pill"
+                              label="Notify me"
+                              activeLabel="Notifying"
+                              target={{
+                                catalogId: item.catalogId,
+                                aniListId: item.aniListId,
+                                malId: item.malId,
+                                title: item.title,
+                                altTitle: item.altTitle,
+                                cover: item.cover,
+                                nextEpisode: 1,
+                                nextAiringAt: item.airingAt,
+                              }}
+                            />
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                ))}
-              </Row>
-            </Reveal>
-          )}
+                    ))}
+                  </Row>
+                </Reveal>
+              )}
 
-          <Rail
-            title="Recently updated"
-            to="/browse?sort=Latest_Update"
-            params={{ sortBy: "Latest_Update" }}
-          />
-          <Rail title="New releases" to="/browse?sort=Recent" params={{ sortBy: "Recent" }} />
-          <Rail
-            title="This season"
-            to="/seasons"
-            params={{ season, year: today.getFullYear(), sortBy: "Popular" }}
-          />
-          <Rail
-            title="Top movies"
-            to="/browse?types=Movie"
-            params={{ types: "Movie", sortBy: "Popular" }}
-          />
-        </div>
-
-        {/* ══════════════ genres ══════════════ */}
-        <Reveal>
-          <section className="mt-16">
-            <SectionHeader title="Browse by genre" to="/browse" />
-            <div className="flex flex-wrap gap-2">
-              {GENRES.slice(0, 20).map((g) => (
-                <Link
-                  key={g}
-                  to={`/browse?genres=${encodeURIComponent(g)}`}
-                  className="glass press rounded-full px-3.5 py-1.5 text-[12.5px] font-medium text-white/80 transition hover:bg-white/20 hover:text-white"
-                >
-                  {g}
-                </Link>
-              ))}
+              <Rail
+                title="Recently updated"
+                to="/browse?sort=Latest_Update"
+                params={RECENTLY_UPDATED_PARAMS}
+                smartFilters={smartFilters}
+                tasteProfile={tasteProfile}
+              />
+              <Rail
+                title="New releases"
+                to="/browse?sort=Recent"
+                params={NEW_RELEASES_PARAMS}
+                smartFilters={smartFilters}
+                tasteProfile={tasteProfile}
+              />
+              <Rail
+                title="This season"
+                to="/seasons"
+                params={thisSeasonParams}
+                smartFilters={smartFilters}
+                tasteProfile={tasteProfile}
+              />
+              <Rail
+                title="Top movies"
+                to="/browse?types=Movie"
+                params={TOP_MOVIES_PARAMS}
+                smartFilters={smartFilters}
+                tasteProfile={tasteProfile}
+              />
             </div>
-          </section>
-        </Reveal>
 
-        <div className="mt-8 flex flex-wrap items-center gap-2.5">
-          <SuccessChip>Catalog live</SuccessChip>
-          <Link
-            to="/browse"
-            className="press glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-white/20"
-          >
-            <BsCheckLg size={10} strokeWidth={1.2} />
-            Browse everything
-          </Link>
-          <Link
-            to="/schedule"
-            className="press glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-white/20"
-          >
-            <BsCalendarWeek size={11} />
-            Weekly schedule
-          </Link>
-        </div>
+            {/* ══════════════ genres ══════════════ */}
+            <Reveal>
+              <section className="mt-16">
+                <SectionHeader title="Browse by genre" to="/browse" />
+                <div className="flex flex-wrap gap-2">
+                  {GENRES.slice(0, 20).map((g) => (
+                    <Link
+                      key={g}
+                      to={`/browse?genres=${encodeURIComponent(g)}`}
+                      className="glass press rounded-full px-3.5 py-1.5 text-[12.5px] font-medium text-white/80 transition hover:bg-white/20 hover:text-white"
+                    >
+                      {g}
+                    </Link>
+                  ))}
+                </div>
+              </section>
+            </Reveal>
+
+            <div className="mt-8 flex flex-wrap items-center gap-2.5">
+              <SuccessChip>Catalog live</SuccessChip>
+              <Link
+                to="/browse"
+                className="press glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-white/20"
+              >
+                <BsCheckLg size={10} strokeWidth={1.2} />
+                Browse everything
+              </Link>
+              <Link
+                to="/schedule"
+                className="press glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold text-white transition hover:bg-white/20"
+              >
+                <BsCalendarWeek size={11} />
+                Weekly schedule
+              </Link>
+            </div>
+          </>
+        )}
       </main>
 
-      <Footer />
+      {belowFoldReady && <Footer />}
     </>
   );
 }

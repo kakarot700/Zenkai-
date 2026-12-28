@@ -11,6 +11,7 @@ import {
   BsVolumeUpFill,
 } from "react-icons/bs";
 import SectionHeader from "./SectionHeader";
+import { createAbortController } from "@/lib/browserCompat";
 import {
   fetchPlayableThemes,
   isValidYoutubeId,
@@ -185,6 +186,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
   poster,
   themes,
 }) => {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
@@ -201,6 +203,9 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
 
   const [tracks, setTracks] = useState<PlayableThemeTrack[]>([]);
   const [loading, setLoading] = useState(true);
+  const [nearViewport, setNearViewport] = useState(
+    () => typeof window === "undefined" || typeof IntersectionObserver === "undefined"
+  );
   const [filter, setFilter] = useState<"all" | ThemeKind>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -259,9 +264,26 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
   }, [stopHtmlAudio, destroyYouTube]);
 
   useEffect(() => {
-    let alive = true;
-    const controller = new AbortController();
-    setLoading(true);
+    if (nearViewport) return;
+    const node = sectionRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setNearViewport(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNearViewport(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "320px 0px" }
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [nearViewport, malId, title]);
+
+  useEffect(() => {
     stopAll();
     setActiveId(null);
     setCurrentTime(0);
@@ -269,6 +291,15 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
     setAudioError(null);
     setShowVideo(false);
     setAudioSourceMode("youtube");
+
+    if (!nearViewport) {
+      setLoading(true);
+      return;
+    }
+
+    let alive = true;
+    const controller = createAbortController();
+    setLoading(true);
 
     fetchPlayableThemes(
       { malId, title, englishName, nativeName, existing: themes },
@@ -290,7 +321,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
       controller.abort();
       stopAll();
     };
-  }, [malId, title, englishName, nativeName, themes, stopAll]);
+  }, [nearViewport, malId, title, englishName, nativeName, themes, stopAll]);
 
   const counts = useMemo(() => {
     let op = 0;
@@ -689,7 +720,16 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
           res.headers.get("content-disposition"),
           fallbackSongFilename(song)
         );
-        await saveBlobAsync(blob, filename);
+        try {
+          await saveBlobAsync(blob, filename);
+        } catch (saveErr) {
+          const detail =
+            saveErr instanceof Error && saveErr.message.trim()
+              ? saveErr.message.trim()
+              : "Could not save theme song to device.";
+          useToasts.getState().push("Couldn't save theme song", "error", { detail });
+          return;
+        }
         const mb = (blob.size / (1024 * 1024)).toFixed(1);
         useToasts.getState().push("Theme song saved", "success", {
           detail: `${filename} · ${mb} MB`,
@@ -762,6 +802,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Anime theme songs"
       className="w-full max-w-full min-w-0 scroll-mt-24 overflow-hidden"
     >
@@ -812,7 +853,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
       {/* Persistent Full-Length Soundtrack Player */}
       {activeTrack && (
         <div
-          className="mb-4 w-full max-w-full overflow-hidden rounded-[22px] border border-white/15 bg-[linear-gradient(135deg,rgba(155,171,255,0.16),rgba(18,24,42,0.88))] p-3.5 shadow-[0_14px_34px_-16px_rgba(0,0,0,0.65)] backdrop-blur-xl"
+          className="glass-strong mb-4 w-full max-w-full overflow-hidden rounded-[22px] p-3.5"
           data-testid="theme-song-player"
         >
           {/* YouTube player host: real >=240x135 frame even when collapsed so YouTube IFrame API allows playback */}
@@ -839,7 +880,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
                 alt={activeTrack.title}
                 referrerPolicy="no-referrer"
                 className="h-12 w-12 shrink-0 rounded-xl object-cover ring-1 ring-white/20"
-              />
+                decoding="async" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="truncate text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--accent)]">
@@ -946,8 +987,8 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
             <div className="relative flex flex-1 items-center">
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-white transition-[width] duration-150"
-                  style={{ width: `${progressPct}%` }}
+                  className="h-full w-full origin-left rounded-full bg-gradient-to-r from-[var(--accent)] to-white transition-transform duration-150 will-change-transform"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
                 />
               </div>
               <input
@@ -1028,7 +1069,7 @@ const ThemeSongsSection: React.FC<ThemeSongsSectionProps> = ({
                         loading="lazy"
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover"
-                      />
+                        decoding="async" />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-white/45">
                         <BsMusicNoteBeamed size={16} />

@@ -1,8 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useMatch } from "react-router-dom";
-import { getShow } from "@/server/allanime";
-import { getBackdropCover } from "@/server/anilist";
-import { getMovie } from "@/lib/movies";
+import { subscribeMediaQuery } from "@/lib/browserCompat";
+import { useResolvedGraphicsState } from "@/hooks/useGraphicsState";
 import useGlassPreferences from "@/lib/glassPreferences";
 import {
   getCachedCustomWallpapers,
@@ -25,8 +24,7 @@ const PORTRAIT = "(orientation: portrait)";
 const isPortraitViewport = () => window.matchMedia(PORTRAIT).matches;
 const subscribeToOrientation = (onChange: () => void) => {
   const media = window.matchMedia(PORTRAIT);
-  media.addEventListener("change", onChange);
-  return () => media.removeEventListener("change", onChange);
+  return subscribeMediaQuery(media, onChange);
 };
 
 function imageUrl(value: unknown): string | null {
@@ -53,6 +51,8 @@ export default function SceneBackdrop() {
   const sceneKey = catalogId ? `anime:${catalogId}` : movieId ? `clip:${movieId}` : null;
   const portraitViewport = useSyncExternalStore(subscribeToOrientation, isPortraitViewport, () => false);
   const [scene, setScene] = useState<Scene | null>(null);
+  const graphics = useResolvedGraphicsState();
+  const constrainedBackdrop = graphics.tier === "lite";
 
   const customWallpaperActive = useGlassPreferences((s) => s.customWallpaperActive);
   const customWallpaperId = useGlassPreferences((s) => s.customWallpaperId);
@@ -118,6 +118,17 @@ export default function SceneBackdrop() {
     });
 
     const loadArtwork = async (title: string, poster: string | null, banner: string | null, aniListId?: number | null, malId?: number | null) => {
+      // On constrained tiers (lite), load a single best-fit
+      // backdrop image instead of racing up to 3 full-resolution decodes at once.
+      if (constrainedBackdrop) {
+        const primary = portraitViewport ? (poster ?? banner) : (banner ?? poster);
+        const primarySource: ArtworkSource = primary === banner ? "banner" : "poster";
+        if (primary) {
+          await preload(primary, title, primarySource);
+        }
+        return;
+      }
+
       const first = poster ? preload(poster, title, "poster") : Promise.resolve(null);
       if (!portraitViewport) {
         if (banner && banner !== poster) void preload(banner, title, "banner");
@@ -133,16 +144,20 @@ export default function SceneBackdrop() {
       window.clearTimeout(graceTimer);
       if (!alive || ready?.portrait) return;
       if (banner && banner !== poster) void preload(banner, title, "banner");
+      const { getBackdropCover } = await import("@/server/anilist");
       const cover = imageUrl(await getBackdropCover(aniListId, malId));
       if (alive && cover && cover !== poster && cover !== banner) void preload(cover, title, "cover");
     };
 
     const load = async () => {
       if (catalogId) {
+        const { getShow } = await import("@/server/allanime");
         const show = await getShow(catalogId);
         if (!alive) return;
         await loadArtwork(show.name, imageUrl(show.thumbnail), imageUrl(show.banner), show.aniListId, show.malId);
       } else if (movieId) {
+        const { getMovie } = await import("@/lib/movies");
+        if (!alive) return;
         const movie = getMovie(movieId);
         if (movie) await loadArtwork(movie.title, imageUrl(movie.thumbnailUrl), null, null, movie.malId);
       }
@@ -154,7 +169,7 @@ export default function SceneBackdrop() {
       window.clearTimeout(graceTimer);
       [...pending.values()].forEach((cancel) => cancel());
     };
-  }, [catalogId, movieId, sceneKey, portraitViewport]);
+  }, [catalogId, movieId, sceneKey, portraitViewport, constrainedBackdrop]);
 
   const active = scene?.key === sceneKey && sceneKey !== null;
   // Reframe immediately on rotation, even while a better source is loading.
@@ -184,7 +199,9 @@ export default function SceneBackdrop() {
         data-layout={portraitViewport ? "portrait" : "landscape"} data-framing={fitted ? "fit" : "cover"}
         data-artwork={active ? scene.source : undefined} data-image-shape={scene?.portrait ? "portrait" : "landscape"}>
         {scene && <>
-          {fitted && <img src={scene.artwork} alt="" decoding="async" className="anime-backdrop__ambient" />}
+          {fitted && !constrainedBackdrop && (
+            <img src={scene.artwork} alt="" decoding="async" className="anime-backdrop__ambient" />
+          )}
           <img key={scene.artwork} src={scene.artwork} alt="" decoding="async"
             className={scene.portrait ? "anime-backdrop__art anime-backdrop__art--portrait" : "anime-backdrop__art"} />
         </>}

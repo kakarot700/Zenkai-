@@ -17,6 +17,8 @@ export interface DeviceProfile {
   cores: number;
   /** Approximate device RAM in GB (navigator.deviceMemory) */
   memoryGb: number;
+  /** True when navigator.deviceMemory was explicitly reported by the browser (false on iOS Safari/Firefox). */
+  memoryGbKnown?: boolean;
   /** Touch/mobile viewport heuristic */
   isMobile: boolean;
   /** Running inside the native Capacitor Android APK */
@@ -34,6 +36,10 @@ export interface ConcurrencyPlan {
   step: number;
   /** Whether to fire hedged backup requests for slow tail segments */
   hedge: boolean;
+  /** Optional AIMD ramp-up evaluation window duration in ms */
+  windowMs?: number;
+  /** Optional AIMD minimum completed segments per evaluation window */
+  samples?: number;
 }
 
 /** Read hardware & viewport hints safely on web, Android WebView, and Node. */
@@ -46,8 +52,8 @@ export function readDeviceProfile(): DeviceProfile {
     typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency > 0
       ? Math.min(32, Math.round(nav.hardwareConcurrency))
       : 4;
-  const memoryGb =
-    typeof nav.deviceMemory === "number" && nav.deviceMemory > 0 ? nav.deviceMemory : 4;
+  const memoryGbKnown = typeof nav.deviceMemory === "number" && nav.deviceMemory > 0;
+  const memoryGb = memoryGbKnown ? nav.deviceMemory! : 4;
   const ua = typeof nav.userAgent === "string" ? nav.userAgent : "";
   const isMobile =
     /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
@@ -55,7 +61,7 @@ export function readDeviceProfile(): DeviceProfile {
   const isNativeAndroid =
     typeof window !== "undefined" &&
     isCapacitorAndroid(window as unknown as RuntimeWindowLike);
-  return { cores, memoryGb, isMobile, isNativeAndroid };
+  return { cores, memoryGb, memoryGbKnown, isMobile, isNativeAndroid };
 }
 
 /**
@@ -78,7 +84,11 @@ export function computeConcurrencyPlan(
   if (hint.saveData || hint.effectiveType === "slow-2g" || hint.effectiveType === "2g") {
     return { start: 4, min: 3, max: 6, step: 1, hedge: false };
   }
-  if (hint.effectiveType === "3g" || (hint.downlinkMbps !== undefined && hint.downlinkMbps < 2)) {
+  const slowDownlinkThreshold = mode === "turbo" ? 1 : 2;
+  if (
+    hint.effectiveType === "3g" ||
+    (hint.downlinkMbps !== undefined && hint.downlinkMbps < slowDownlinkThreshold)
+  ) {
     return { start: 6, min: 4, max: 10, step: 2, hedge: true };
   }
 
@@ -98,24 +108,26 @@ export function computeConcurrencyPlan(
     return { start: 16, min: 8, max: 28, step: 4, hedge: true };
   }
 
-  // Turbo mode — maximum wire speed tailored per device class
+  // Turbo mode — maximum wire speed tailored per device class with fast initial ramp-up
   if (lowRam) {
-    return { start: 12, min: 6, max: 18, step: 2, hedge: true };
+    return { start: 14, min: 6, max: 20, step: 3, hedge: true, windowMs: 800, samples: 3 };
   }
   if (device.isNativeAndroid) {
-    return { start: 24, min: 10, max: 40, step: 4, hedge: true };
+    return { start: 24, min: 10, max: 40, step: 4, hedge: true, windowMs: 700, samples: 3 };
   }
   if (device.isMobile) {
-    return { start: 18, min: 8, max: 30, step: 4, hedge: true };
+    return { start: 22, min: 10, max: 32, step: 4, hedge: true, windowMs: 700, samples: 3 };
   }
   // Desktop / tablet with >= 4GB RAM
   const highCore = device.cores >= 6 && device.memoryGb >= 4;
   return {
-    start: highCore ? 28 : 22,
+    start: highCore ? 28 : 24,
     min: 10,
     max: highCore ? 48 : 36,
     step: 4,
     hedge: true,
+    windowMs: 700,
+    samples: 3,
   };
 }
 
@@ -204,6 +216,155 @@ export class AdaptivePoolTuner {
 
     if (this.current < this.softCap) {
       this.current = Math.min(this.softCap, this.current + this.step);
+    }
+    return this.current;
+  }
+}
+
+export interface AimdSchedulerOptions {
+  start: number;
+  min?: number;
+  max: number;
+  /** Additive increase per clean window (default: 1). */
+  additiveStep?: number;
+  /** Multiplicative decrease factor on congestion/rate-limit (default: 0.5). */
+  decreaseFactor?: number;
+  /** Throughput window duration in ms (default: 1200). */
+  windowMs?: number;
+  /** Minimum segment completions per window (default: 4). */
+  samples?: number;
+  /** Allow straggler hedging on healthy origins (default: true). */
+  initialHedge?: boolean;
+  /** Throughput below which a single-server origin is treated as slow/scarce (default: 150 KB/s). */
+  scarceBytesPerSec?: number;
+}
+
+/**
+ * AIMD (Additive-Increase / Multiplicative-Decrease) concurrency scheduler.
+ * - Smoothly ramps workers up by `+additiveStep` on clean throughput windows.
+ * - Backs off multiplicatively (`×0.5`) on HTTP 429/503, timeouts, or throughput drops.
+ * - Automatically disables straggler hedging (`shouldHedge === false`) whenever
+ *   the origin is detected as scarce, rate-limited, or single-server slow so
+ *   we never amplify load against struggling servers.
+ */
+export class AIMDDownloadScheduler {
+  private readonly min: number;
+  private readonly max: number;
+  private readonly additiveStep: number;
+  private readonly decreaseFactor: number;
+  private readonly windowMs: number;
+  private readonly samples: number;
+  private readonly initialHedge: boolean;
+  private readonly scarceBytesPerSec: number;
+
+  private current: number;
+  private ewmaRate = 0;
+  private peakRate = 0;
+  private bytes = 0;
+  private seen = 0;
+  private since: number | null = null;
+  private congestionEvents = 0;
+  private rateLimitEvents = 0;
+  private cleanWindows = 0;
+  private consecutiveSlowWindows = 0;
+  private slowOriginDetected = false;
+
+  constructor(options: AimdSchedulerOptions) {
+    this.min = Math.max(1, options.min ?? 1);
+    this.max = Math.max(this.min, options.max);
+    this.additiveStep = Math.max(1, options.additiveStep ?? 1);
+    this.decreaseFactor = Math.min(0.85, Math.max(0.25, options.decreaseFactor ?? 0.5));
+    this.windowMs = Math.max(250, options.windowMs ?? 1_200);
+    this.samples = Math.max(2, options.samples ?? 4);
+    this.initialHedge = options.initialHedge !== false;
+    this.scarceBytesPerSec = Math.max(8 * 1024, options.scarceBytesPerSec ?? 150 * 1024);
+    this.current = Math.min(this.max, Math.max(this.min, options.start));
+  }
+
+  get concurrency(): number {
+    return this.current;
+  }
+
+  /** True when the origin is rate-limited, congested, or single-server slow. */
+  get isOriginScarce(): boolean {
+    return this.rateLimitEvents > 0 || this.slowOriginDetected || this.congestionEvents >= 2;
+  }
+
+  /** Automatically disables straggler hedging on scarce/rate-limited/slow origins. */
+  get shouldHedge(): boolean {
+    if (!this.initialHedge) return false;
+    return !this.isOriginScarce;
+  }
+
+  /** Multiplicative decrease on HTTP 429/503 rate limits or timeouts/errors. */
+  onCongestion(kind: "rate-limit" | "timeout" | "error" = "error"): number {
+    this.congestionEvents += 1;
+    if (kind === "rate-limit") {
+      this.rateLimitEvents += 1;
+    }
+    this.cleanWindows = 0;
+    const floor = kind === "rate-limit" ? 1 : this.min;
+    this.current = Math.max(floor, Math.floor(this.current * this.decreaseFactor));
+    return this.current;
+  }
+
+  /** Observe completed bytes and adjust concurrency via AIMD. */
+  observe(bytes: number, at: number): number {
+    if (this.since === null) {
+      this.since = at;
+      this.bytes = 0;
+      this.seen = 0;
+      return this.current;
+    }
+    this.bytes += Math.max(0, bytes);
+    this.seen += 1;
+    const elapsed = at - this.since;
+    const minElapsedMs = Math.min(250, Math.floor(this.windowMs / 2));
+    if (elapsed < minElapsedMs || (elapsed < this.windowMs && this.seen < this.samples)) {
+      return this.current;
+    }
+
+    const rate = elapsed > 0 ? this.bytes / (elapsed / 1_000) : 0;
+    this.bytes = 0;
+    this.seen = 0;
+    this.since = at;
+    if (!(rate > 0)) return this.current;
+
+    this.ewmaRate = this.ewmaRate === 0 ? rate : this.ewmaRate * 0.65 + rate * 0.35;
+    if (this.ewmaRate < this.scarceBytesPerSec) {
+      this.consecutiveSlowWindows += 1;
+      // Require 2 consecutive slow windows before suppressing hedging/ramp-up
+      // so cold-start TLS/relay jitter on early segments never stalls Turbo.
+      this.slowOriginDetected = this.consecutiveSlowWindows >= 2;
+    } else {
+      this.consecutiveSlowWindows = 0;
+      this.slowOriginDetected = false;
+    }
+
+    // Sustained >35% throughput drop -> multiplicative decrease
+    if (this.peakRate > 0 && this.ewmaRate < this.peakRate * 0.65) {
+      this.cleanWindows = 0;
+      this.congestionEvents += 1;
+      this.current = Math.max(this.min, Math.floor(this.current * this.decreaseFactor));
+      this.peakRate = this.ewmaRate;
+      return this.current;
+    }
+
+    if (this.ewmaRate > this.peakRate) {
+      this.peakRate = this.ewmaRate;
+    }
+
+    this.cleanWindows += 1;
+    if (this.cleanWindows >= 3 && this.congestionEvents > 0) {
+      this.congestionEvents = Math.max(0, this.congestionEvents - 1);
+    }
+
+    // Additive increase when origin is healthy (and not actively rate-limited)
+    if (this.current < this.max && !this.slowOriginDetected) {
+      const cap = this.rateLimitEvents > 0 ? Math.max(this.min, Math.ceil(this.max * 0.5)) : this.max;
+      if (this.current < cap) {
+        this.current = Math.min(cap, this.current + this.additiveStep);
+      }
     }
     return this.current;
   }

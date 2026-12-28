@@ -13,6 +13,14 @@ import {
 } from "react-icons/bs";
 import { TbSettings, TbPictureInPictureTop } from "react-icons/tb";
 import { HiOutlineChatAlt2 } from "react-icons/hi";
+import { safeSetPointerCapture } from "@/lib/browserCompat";
+import {
+  isAndroidPipActive,
+  subscribeAndroidPipActions,
+  subscribeAndroidPipMode,
+  syncAndroidPipState,
+} from "@/lib/androidPipBridge";
+import { exitFullscreen, fullscreenElement, requestFullscreen } from "@/lib/landscape";
 
 export interface SubtitleTrack {
   label: string;
@@ -26,12 +34,20 @@ export interface SkipMarker {
   label: string;
 }
 
+export interface OtakuPlayerError {
+  message: string;
+  code?: number;
+  stalled?: boolean;
+}
+
 interface OtakuPlayerProps {
   src: string;
   poster?: string;
   title: string;
   subtitleTracks?: SubtitleTrack[];
   onEnded?: () => void;
+  onError?: (error: OtakuPlayerError) => void;
+  onFatal?: (error: OtakuPlayerError) => void;
   autoPlay?: boolean;
   initialTime?: number;
   onProgress?: (t: number) => void;
@@ -39,6 +55,22 @@ interface OtakuPlayerProps {
 }
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const STALL_FATAL_MS = 10_000;
+
+function describeMediaError(error: MediaError | null): string {
+  switch (error?.code) {
+    case 1:
+      return "Playback was aborted before the video finished loading.";
+    case 2:
+      return "A network error interrupted video playback.";
+    case 3:
+      return "The video could not be decoded by this browser.";
+    case 4:
+      return "This video source is unavailable or unsupported.";
+    default:
+      return "Video playback failed unexpectedly.";
+  }
+}
 
 const formatTime = (t: number) => {
   if (!Number.isFinite(t) || t < 0) return "0:00";
@@ -53,6 +85,8 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   title,
   subtitleTracks = [],
   onEnded,
+  onError,
+  onFatal,
   autoPlay = false,
   initialTime,
   onProgress,
@@ -78,6 +112,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   const [buffering, setBuffering] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [pip, setPip] = useState(false);
+  const [isAndroidPip, setIsAndroidPip] = useState<boolean>(() => isAndroidPipActive());
   const [controlsVisible, setControlsVisible] = useState(true);
   const [menu, setMenu] = useState<null | "settings" | "subs">(null);
   const [menuPosition, setMenuPosition] = useState({ right: 20, bottom: 60 });
@@ -85,6 +120,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState(0);
   const [flash, setFlash] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const activeMarker = skipMarkers.find((m) => current >= m.start && current < m.end && m.end <= duration);
 
   const ccAvailable = subtitleTracks.length > 0;
@@ -121,10 +157,10 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
       const target = event.target as Node;
       if (!menuRef.current?.contains(target) && !menuTriggerRef.current?.contains(target)) setMenu(null);
     };
-    const observer = new ResizeObserver(place);
-    if (containerRef.current) observer.observe(containerRef.current);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
+    if (observer && containerRef.current) observer.observe(containerRef.current);
     document.addEventListener("pointerdown", onOutside);
-    return () => { observer.disconnect(); document.removeEventListener("pointerdown", onOutside); };
+    return () => { observer?.disconnect(); document.removeEventListener("pointerdown", onOutside); };
   }, [menu]);
 
   const onMenuKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -173,7 +209,24 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
+    setErrorMessage(null);
+    setBuffering(true);
+    let stallTimer: number | undefined;
+    const clearStallTimer = () => {
+      if (stallTimer !== undefined) {
+        window.clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const syncDuration = () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        setDuration(v.duration);
+      }
+    };
     const onTime = () => {
+      clearStallTimer();
+      setErrorMessage(null);
+      syncDuration();
       if (!dragRef.current) setCurrent(v.currentTime);
       if (!v.ended) onProgress?.(v.currentTime);
       try {
@@ -183,37 +236,97 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
       }
     };
     const onMeta = () => {
-      setDuration(v.duration);
-      if (initialTime && initialTime > 0 && initialTime < v.duration - 5) {
+      syncDuration();
+      if (initialTime && initialTime > 0 && Number.isFinite(v.duration) && initialTime < v.duration - 5) {
         v.currentTime = initialTime;
         setCurrent(initialTime);
       }
     };
+    if (v.readyState >= 1) onMeta();
+    const onCanPlay = () => {
+      clearStallTimer();
+      setBuffering(false);
+      setErrorMessage(null);
+    };
     const onWait = () => setBuffering(true);
-    const onPlaying = () => setBuffering(false);
+    const onPlaying = () => {
+      clearStallTimer();
+      setBuffering(false);
+      setErrorMessage(null);
+    };
     const onPlay = () => setPlaying(true);
-    const onPause = () => setPlaying(false);
+    const onPause = () => {
+      clearStallTimer();
+      setPlaying(false);
+    };
     const onEnded = () => {
+      clearStallTimer();
+      setBuffering(false);
       setPlaying(false);
       setControlsVisible(true);
     };
+    const onVideoError = () => {
+      clearStallTimer();
+      setBuffering(false);
+      setPlaying(false);
+      setControlsVisible(true);
+      const payload: OtakuPlayerError = {
+        message: describeMediaError(v.error),
+        code: v.error?.code,
+        stalled: false,
+      };
+      setErrorMessage(payload.message);
+      onError?.(payload);
+      onFatal?.(payload);
+    };
+    const onStalled = () => {
+      const stallPayload: OtakuPlayerError = {
+        message: "Playback stalled while loading the video stream.",
+        stalled: true,
+      };
+      setBuffering(true);
+      onError?.(stallPayload);
+      if (stallTimer === undefined) {
+        stallTimer = window.setTimeout(() => {
+          stallTimer = undefined;
+          setBuffering(false);
+          setPlaying(false);
+          setControlsVisible(true);
+          const fatalPayload: OtakuPlayerError = {
+            message: "Video stream stalled and could not recover.",
+            stalled: true,
+          };
+          setErrorMessage(fatalPayload.message);
+          onFatal?.(fatalPayload);
+        }, STALL_FATAL_MS);
+      }
+    };
     v.addEventListener("timeupdate", onTime);
     v.addEventListener("loadedmetadata", onMeta);
+    v.addEventListener("durationchange", syncDuration);
+    v.addEventListener("canplay", onCanPlay);
     v.addEventListener("waiting", onWait);
     v.addEventListener("playing", onPlaying);
     v.addEventListener("play", onPlay);
     v.addEventListener("pause", onPause);
     v.addEventListener("ended", onEnded);
+    v.addEventListener("error", onVideoError);
+    v.addEventListener("stalled", onStalled);
     return () => {
+      clearStallTimer();
       v.removeEventListener("timeupdate", onTime);
       v.removeEventListener("loadedmetadata", onMeta);
+      v.removeEventListener("durationchange", syncDuration);
+      v.removeEventListener("canplay", onCanPlay);
       v.removeEventListener("waiting", onWait);
       v.removeEventListener("playing", onPlaying);
       v.removeEventListener("play", onPlay);
       v.removeEventListener("pause", onPause);
       v.removeEventListener("ended", onEnded);
+      v.removeEventListener("error", onVideoError);
+      v.removeEventListener("stalled", onStalled);
     };
-  }, [src, initialTime, onProgress]);
+  }, [src, initialTime, onProgress, onError, onFatal]);
 
   // ── subtitle tracks ────────────────────────────────────────
   useEffect(() => {
@@ -278,8 +391,8 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void el.requestFullscreen();
+    if (fullscreenElement()) void exitFullscreen();
+    else void requestFullscreen(el);
   }, []);
 
   const togglePip = useCallback(async () => {
@@ -315,7 +428,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   const onSeekPointerDown = useCallback(
     (e: React.PointerEvent) => {
       dragRef.current = true;
-      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+      safeSetPointerCapture(e.target as HTMLElement, e.pointerId);
       const t = timeFromEvent(e.clientX);
       setCurrent(t);
       if (videoRef.current) videoRef.current.currentTime = t;
@@ -399,7 +512,52 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
   const progress = duration ? (current / duration) * 100 : 0;
   const bufferedPct = duration ? (buffered / duration) * 100 : 0;
 
-  const cursorClass = controlsVisible ? "cursor-default" : "cursor-none";
+  useEffect(() => {
+    syncAndroidPipState(playing, Boolean(activeMarker));
+  }, [playing, activeMarker]);
+
+  useEffect(() => {
+    return () => {
+      syncAndroidPipState(false, false);
+    };
+  }, []);
+
+  useEffect(() => {
+    return subscribeAndroidPipMode((active) => {
+      setIsAndroidPip(active);
+      if (active) {
+        setMenu(null);
+        setControlsVisible(false);
+      } else {
+        setControlsVisible(true);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeAndroidPipActions((action) => {
+      if (action === "toggle-play") {
+        togglePlay();
+      } else if (action === "forward-10") {
+        seekBy(10);
+      } else if (action === "skip-intro") {
+        const v = videoRef.current;
+        if (activeMarker && v) {
+          v.currentTime = activeMarker.end;
+          setCurrent(activeMarker.end);
+        } else {
+          seekBy(85);
+        }
+      } else if (action === "pip-dismissed") {
+        const v = videoRef.current;
+        if (v && !v.paused) {
+          v.pause();
+        }
+      }
+    });
+  }, [togglePlay, seekBy, activeMarker]);
+
+  const cursorClass = controlsVisible && !isAndroidPip ? "cursor-default" : "cursor-none";
 
   const menuBtn =
     "flex h-9 w-9 items-center justify-center rounded-md text-white/80 transition hover:bg-white/10 hover:text-white";
@@ -408,12 +566,13 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
     <div
       ref={containerRef}
       data-native-cursor
+      data-android-pip={isAndroidPip ? "true" : undefined}
       tabIndex={0}
       onKeyDown={onKeyDown}
       onMouseMove={poke}
       onMouseLeave={() => playing && !menu && setControlsVisible(false)}
-      className={`group/player relative w-full overflow-hidden bg-black outline-none ${cursorClass} ${
-        fullscreen ? "h-full" : "aspect-video"
+      className={`otaku-player-root group/player relative w-full overflow-hidden bg-black outline-none ${cursorClass} ${
+        fullscreen || isAndroidPip ? "h-full" : "aspect-video"
       }`}
     >
       <video
@@ -446,23 +605,31 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
       </video>
 
       {/* buffering spinner */}
-      {buffering && playing && (
+      {!isAndroidPip && buffering && playing && !errorMessage && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="h-14 w-14 animate-spin rounded-full border-[3px] border-white/15 border-t-red-600" />
         </div>
       )}
 
+      {/* built-in error fallback when parent doesn't render its own recovery overlay */}
+      {!isAndroidPip && errorMessage && !onFatal && (
+        <div role="alert" className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/80 px-6 text-center">
+          <p className="text-sm font-semibold text-white">Playback failed</p>
+          <p className="max-w-xs text-xs text-white/70">{errorMessage}</p>
+        </div>
+      )}
+
       {/* action flash */}
-      {flash && (
+      {!isAndroidPip && flash && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <span className="rounded-lg bg-black/70 px-5 py-2 text-sm font-bold text-white">
+          <span className="glass-strong liquid-player-pill rounded-full px-5 py-2 text-sm font-bold text-[var(--ink)]">
             {flash}
           </span>
         </div>
       )}
 
       {/* OP/ED skip marker */}
-      {activeMarker && playing && (
+      {!isAndroidPip && activeMarker && playing && (
         <button
           onClick={() => {
             const v = videoRef.current;
@@ -471,7 +638,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
               setCurrent(activeMarker.end);
             }
           }}
-          className="absolute bottom-24 right-5 z-20 flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-sm font-bold text-white shadow-[0_0_30px_rgba(220,38,38,0.6)] transition hover:-translate-y-0.5 hover:bg-red-500 animate-[fadeup_0.3s_ease]"
+          className="glass-strong liquid-primary liquid-player-pill absolute bottom-24 right-5 z-20 flex items-center gap-2 rounded-full px-4 py-2 text-sm font-bold text-[var(--ink)] shadow-[0_10px_28px_-10px_var(--red-glow)] transition hover:-translate-y-0.5 animate-[fadeup_0.3s_ease]"
         >
           Skip {activeMarker.label}
           <BsArrowClockwise size={15} />
@@ -479,31 +646,32 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
       )}
 
       {/* big center play state */}
-      {!playing && !buffering && (
+      {!isAndroidPip && !playing && !buffering && !errorMessage && (
         <button
           onClick={togglePlay}
           aria-label="Play"
-          className="press absolute inset-0 m-auto flex h-20 w-20 items-center justify-center rounded-full bg-red-600/90 text-white shadow-[0_0_60px_var(--red-glow)] transition hover:scale-110 hover:bg-red-600"
+          className="press glass-strong liquid-primary liquid-player-pill absolute inset-0 m-auto flex h-20 w-20 items-center justify-center rounded-full text-[var(--ink)] shadow-[0_0_48px_var(--red-glow)] transition hover:scale-110"
         >
           <BsFillPlayFill size={38} className="ml-1" />
         </button>
       )}
 
       {/* top bar (fullscreen) */}
-      {fullscreen && (
+      {!isAndroidPip && fullscreen && (
         <div
           className={`absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent px-5 py-4 transition-opacity duration-300 ${
             controlsVisible ? "opacity-100" : "opacity-0"
           }`}
         >
           <p className="truncate text-sm font-semibold text-white md:text-base">{title}</p>
-          <span className="rounded bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+          <span className="glass liquid-player-pill rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
             Zenkai Player
           </span>
         </div>
       )}
 
       {/* bottom controls */}
+      {!isAndroidPip && (
       <div
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-4 pb-3 pt-10 transition-opacity duration-300 ${
           controlsVisible || !playing ? "opacity-100" : "pointer-events-none opacity-0"
@@ -523,23 +691,26 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
           onPointerLeave={() => setHoverTime(null)}
           className="group/seek relative mb-2 h-4 cursor-pointer touch-none"
         >
-          <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full bg-white/20 transition-all group-hover/seek:h-[5px]">
+          <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-transform duration-150 group-hover/seek:scale-y-[1.65]">
             <div
-              className="absolute inset-y-0 left-0 rounded-full bg-white/30"
-              style={{ width: `${bufferedPct}%` }}
+              className="absolute inset-y-0 left-0 w-full origin-left rounded-full bg-white/30"
+              style={{ transform: `scaleX(${bufferedPct / 100})` }}
             />
             <div
-              className="absolute inset-y-0 left-0 rounded-full bg-red-600"
-              style={{ width: `${progress}%` }}
+              className="absolute inset-y-0 left-0 w-full origin-left rounded-full bg-[var(--accent)]"
+              style={{ transform: `scaleX(${progress / 100})` }}
             />
           </div>
           <div
-            className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-600 opacity-0 shadow transition-opacity group-hover/seek:opacity-100"
-            style={{ left: `${progress}%` }}
-          />
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center"
+            style={{ transform: `translate3d(${progress}%, 0, 0)` }}
+          >
+            <div className="h-3.5 w-3.5 -translate-x-1/2 rounded-full bg-[var(--accent)] opacity-0 shadow transition-opacity group-hover/seek:opacity-100" />
+          </div>
           {hoverTime !== null && (
             <div
-              className="pointer-events-none absolute bottom-5 -translate-x-1/2 rounded bg-black/90 px-2 py-1 text-[11px] font-bold text-white ring-1 ring-white/10"
+              className="glass-strong liquid-player-pill pointer-events-none absolute bottom-5 -translate-x-1/2 rounded-lg px-2 py-1 text-[11px] font-bold text-[var(--ink)]"
               style={{ left: Math.min(Math.max(hoverX, 24), (seekRef.current?.clientWidth ?? 300) - 24) }}
             >
               {formatTime(hoverTime)}
@@ -594,7 +765,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
                 <button
                   onClick={(event) => toggleMenu("subs", event.currentTarget)}
                   aria-label="Subtitles" aria-haspopup="menu" aria-expanded={menu === "subs"}
-                  className={`${menuBtn} ${activeTrack >= 0 ? "text-red-500" : ""}`}
+                  className={`${menuBtn} ${activeTrack >= 0 ? "text-[var(--accent)]" : ""}`}
                 >
                   <HiOutlineChatAlt2 size={18} />
                 </button>
@@ -606,7 +777,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
               <button
                 onClick={(event) => toggleMenu("settings", event.currentTarget)}
                 aria-label="Playback settings" aria-haspopup="menu" aria-expanded={menu === "settings"}
-                className={`${menuBtn} ${rate !== 1 ? "text-red-500" : ""}`}
+                className={`${menuBtn} ${rate !== 1 ? "text-[var(--accent)]" : ""}`}
               >
                 <TbSettings size={18} />
               </button>
@@ -616,7 +787,7 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
               <button
                 onClick={() => void togglePip()}
                 aria-label="Picture in picture"
-                className={`${menuBtn} ${pip ? "text-red-500" : ""}`}
+                className={`${menuBtn} ${pip ? "text-[var(--accent)]" : ""}`}
               >
                 <TbPictureInPictureTop size={18} />
               </button>
@@ -632,9 +803,10 @@ const OtakuPlayer: React.FC<OtakuPlayerProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* A detached material, not glass nested inside another backdrop root. */}
-      {menu && (
+      {!isAndroidPip && menu && (
         <div ref={menuRef} role="menu" aria-label={menu === "subs" ? "Subtitles" : "Playback speed"}
           onKeyDown={onMenuKey}
           className="glass-strong liquid-popover liquid-player-menu absolute z-30"

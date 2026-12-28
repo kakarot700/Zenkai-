@@ -16,7 +16,8 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { fetchUpstream, targetUrl, upstreamHeaders } from "./media.js";
+import { fetchUpstream, targetUrl } from "./media.js";
+import type { DiskSink } from "../src/lib/diskSink.js";
 import { saveEpisode, type TimeRange } from "../src/lib/episodeDownload.js";
 
 import { applyCorsHeaders, handleCorsPreflight, rateLimit } from "../src/server/guard.js";
@@ -30,18 +31,17 @@ import { applyCorsHeaders, handleCorsPreflight, rateLimit } from "../src/server/
 export const config = { maxDuration: 300 };
 
 /** Segments stream through here; only the finished file is written out. */
-const SEGMENTS_IN_FLIGHT = 36;
+const SEGMENTS_IN_FLIGHT = 12;
 
 /**
  * Past this the sheet is told to go lower.
  *
- * The file is assembled in memory *and then* copied once more to write it out,
- * so the ceiling is really twice this number. At 700 MB that was a 1.4 GB peak
- * on a 2 GB function sharing its heap with Node — a coin flip on a big 1080p
- * episode. 320 MB covers every 720p episode (the sheet's own default cap) and
- * fails honestly, with a message that says to pick a lower quality, above it.
+ * The file is assembled in memory *and then* streamed out, so keeping the
+ * ceiling at 200 MB with at most 12 segments in flight leaves comfortable
+ * headroom inside the 1024 MB Vercel function limit while still covering
+ * standard 720p episodes.
  */
-const MAX_BYTES = 320 * 1024 * 1024;
+const MAX_BYTES = 200 * 1024 * 1024;
 
 /** Vercel closes the connection on its own schedule; write in blocks. */
 const WRITE_CHUNK = 1024 * 1024;
@@ -52,16 +52,23 @@ const DRAIN_TIMEOUT_MS = 60_000;
 /**
  * The player's headers, so a hotlink-checked CDN answers us — and, for the
  * hosts that refuse a Referer they did not issue, a second plain attempt.
+ * Always routed through `fetchUpstream` so every hop enforces `isPublicHost()`
+ * and manual redirect validation (zero SSRF bypass).
  */
 const serverFetch: typeof fetch = async (input, init) => {
   const url =
     typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  const target = new URL(url);
-  const extra = init?.headers as Record<string, string> | undefined;
-  if (extra && Object.keys(extra).length) {
-    return fetch(input, { ...init, headers: { ...upstreamHeaders(target), ...extra } });
+  const target = targetUrl(url);
+  if (!target) {
+    throw new Error("Blocked non-public URL.");
   }
-  return fetchUpstream(target, { method: init?.method ?? "GET", signal: init?.signal });
+  const extra = init?.headers as Record<string, string> | undefined;
+  const extraHeaders = extra && Object.keys(extra).length ? extra : undefined;
+  return fetchUpstream(target, {
+    method: init?.method ?? "GET",
+    signal: init?.signal,
+    extraHeaders,
+  });
 };
 
 const clamp = (raw: string | null): number | null => {
@@ -76,6 +83,19 @@ const disposition = (name: string): string => {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 };
 
+/**
+ * True when server-side MP4 episode assembly is disabled via environment
+ * variable (`DISABLE_SERVER_EPISODE_DOWNLOAD=1` or `"true"`), allowing web
+ * downloads to fall back to the zero-RAM in-browser DiskSink pipeline instead
+ * of uncached ~200 MB origin relays.
+ */
+export function isServerEpisodeDownloadDisabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  const raw = env.DISABLE_SERVER_EPISODE_DOWNLOAD?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (handleCorsPreflight(req, res, "GET, OPTIONS")) return;
   applyCorsHeaders(req, res);
@@ -87,6 +107,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
+  const disabled = isServerEpisodeDownloadDisabled();
   const url = new URL(req.url ?? "/", "https://local.invalid");
   if (url.searchParams.get("probe")) {
     // The sheet asks whether this deployment has functions before offering
@@ -94,7 +115,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.statusCode = 200;
     res.setHeader("content-type", "application/json");
     res.setHeader("cache-control", "no-store");
+    if (disabled) {
+      res.end(JSON.stringify({ ok: false, disabled: true }));
+      return;
+    }
     res.end(JSON.stringify({ ok: true, inFlight: SEGMENTS_IN_FLIGHT, maxBytes: MAX_BYTES }));
+    return;
+  }
+
+  if (disabled) {
+    res.statusCode = 503;
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    res.setHeader("cache-control", "no-store");
+    res.end(
+      JSON.stringify({
+        ok: false,
+        error:
+          "Server-side episode downloads are disabled on this deployment; use the in-browser download instead.",
+      })
+    );
     return;
   }
 
@@ -154,6 +193,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const subtitle = targetUrl(url.searchParams.get("sub"));
   const stem = (url.searchParams.get("name") ?? "Otaku episode").slice(0, 120);
 
+  const clientAbort = new AbortController();
+  let closed = false;
+  const onClientClose = () => {
+    closed = true;
+    if (!res.writableEnded && !clientAbort.signal.aborted) {
+      clientAbort.abort(new Error("Client disconnected"));
+    }
+  };
+  if (typeof req.on === "function") req.on("close", onClientClose);
+  if (typeof res.on === "function") res.on("close", onClientClose);
+
   // The sidecar subtitle is its own small download, shifted to match a clip.
   if (url.searchParams.get("only") === "vtt") {
     if (!subtitle) {
@@ -162,7 +212,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
     try {
-      const response = await serverFetch(subtitle);
+      const response = await serverFetch(subtitle, { signal: clientAbort.signal });
       const { shiftVtt } = await import("../src/lib/subtitles.js");
       const text = shiftVtt(await response.text(), range?.start ?? 0);
       const name = `${stem}${range ? " - clip" : ""}.vtt`;
@@ -172,12 +222,98 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.setHeader("cache-control", "no-store");
       res.end(text);
     } catch {
-      res.statusCode = 502;
-      res.end("Could not read that subtitle file.");
+      if (!clientAbort.signal.aborted) {
+        res.statusCode = 502;
+        res.end("Could not read that subtitle file.");
+      }
     }
     return;
   }
 
+  const streamFilename = `${stem}${range ? " - clip" : ""}.mp4`;
+  let streamedBytes = 0;
+  let headersCommitted = false;
+
+  const writeWithBackpressure = (chunk: Uint8Array): Promise<void> =>
+    new Promise((resolve, reject) => {
+      if (closed) {
+        resolve();
+        return;
+      }
+      if (!headersCommitted) {
+        headersCommitted = true;
+        res.statusCode = 200;
+        res.setHeader("content-type", "video/mp4");
+        res.setHeader("content-disposition", disposition(streamFilename));
+        res.setHeader("cache-control", "no-store");
+      }
+      if (res.write(chunk)) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("The client stopped reading."));
+      }, DRAIN_TIMEOUT_MS);
+      if (typeof timer === "object" && typeof (timer as NodeJS.Timeout).unref === "function") {
+        (timer as NodeJS.Timeout).unref();
+      }
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        cleanup();
+        resolve();
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (typeof res.off === "function") {
+          res.off("drain", onDrain);
+          res.off("close", onClose);
+        }
+      };
+      res.once("drain", onDrain);
+      res.once("close", onClose);
+    });
+
+  // Bounded-window streaming DiskSink: writes each remuxed chunk straight to the
+  // HTTP response with backpressure instead of buffering 200 MB in RAM.
+  const streamingSink: DiskSink = {
+    tier: "sw-stream",
+    filename: streamFilename,
+    mimeType: "video/mp4",
+    supportsRandomAccess: false,
+    get bytesWritten() {
+      return streamedBytes;
+    },
+    async write(chunk) {
+      if (closed || !chunk.byteLength) return;
+      streamedBytes += chunk.byteLength;
+      if (streamedBytes > MAX_BYTES) {
+        throw new Error("Episode exceeded maximum streaming size.");
+      }
+      await writeWithBackpressure(chunk);
+    },
+    async writeAt(_offset, chunk) {
+      await this.write(chunk);
+    },
+    async finalize() {
+      return {
+        tier: "sw-stream",
+        filename: streamFilename,
+        bytes: streamedBytes,
+        savedToDisk: true,
+        blob: null,
+        cleanup: async () => undefined,
+      };
+    },
+    async abort() {
+      closed = true;
+    },
+  };
+
+  const streamMode = url.searchParams.get("stream") === "1";
   let built;
   try {
     built = await saveEpisode({
@@ -193,12 +329,24 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       maxConcurrency: SEGMENTS_IN_FLIGHT,
       maxBytes: MAX_BYTES,
       onlyMp4: true,
+      diskSink: streamMode && typeof res.write === "function" ? streamingSink : undefined,
+      signal: clientAbort.signal,
       fetchImpl: serverFetch,
     });
   } catch (problem) {
+    if (headersCommitted) {
+      if (!closed) res.destroy(problem instanceof Error ? problem : undefined);
+      return;
+    }
+    if (clientAbort.signal.aborted) return;
     res.statusCode = 502;
     res.setHeader("content-type", "text/plain; charset=utf-8");
     res.end(`Could not build the episode: ${problem instanceof Error ? problem.message : "unknown"}`);
+    return;
+  }
+
+  if (headersCommitted) {
+    if (!closed) res.end();
     return;
   }
 
@@ -214,16 +362,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-episode-container", built.container);
   res.setHeader("x-episode-height", built.height === null ? "unknown" : String(built.height));
-
-  /**
-   * The client may hang up while this writes — a cancel, a closed tab, a phone
-   * that lost the network. Nobody is reading any more, so the write loop must
-   * stop rather than push hundreds of megabytes into a dead socket.
-   */
-  let closed = false;
-  res.on("close", () => {
-    closed = true;
-  });
 
   try {
     // `Blob.stream()` hands out the bytes as they are, without materialising
@@ -249,6 +387,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           cleanup();
           reject(new Error("The client stopped reading."));
         }, DRAIN_TIMEOUT_MS);
+        if (typeof timer === "object" && typeof (timer as NodeJS.Timeout).unref === "function") {
+          (timer as NodeJS.Timeout).unref();
+        }
         const onDrain = () => {
           cleanup();
           resolve();

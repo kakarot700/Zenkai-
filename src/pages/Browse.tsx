@@ -2,14 +2,33 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { BsChevronLeft, BsChevronRight, BsSliders, BsX } from "react-icons/bs";
 import AnimeCard from "@/components/AnimeCard";
+import { SmartFilterBar } from "@/components/DiscoveryControls";
 import PageShell from "@/components/PageShell";
 import { Card, Composer, GhostPill, PosterSkeleton, Segmented } from "@/components/ui";
+import { createAbortController } from "@/lib/browserCompat";
+import {
+  ensureLocalIndexHydrated,
+  matchLocalShows,
+  mergeLiveSearchResults,
+} from "@/lib/liveSearch";
+import {
+  applySmartFilters,
+  buildTasteProfile,
+  computeTasteMatch,
+  DEFAULT_SMART_FILTERS,
+  type SmartFilterState,
+  type TasteShowLike,
+} from "@/lib/tasteEngine";
+import useUserList, { listIds } from "@/lib/userlist";
 import {
   GENRES,
   SORTS,
   STUDIOS,
   TYPES,
+  getShowSummaries,
+  hydrateSearchIndexFromCache,
   searchShows,
+  type LibraryShowSummary,
   type ShowSummary,
 } from "@/server/allanime";
 
@@ -47,10 +66,36 @@ export default function Browse() {
   const [results, setResults] = useState<ShowSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadedQueryKey, setLoadedQueryKey] = useState<string | null>(null);
   const [error, setError] = useState(false);
   const [qInput, setQInput] = useState(params.get("q") ?? "");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [smartFilters, setSmartFilters] = useState<SmartFilterState>(DEFAULT_SMART_FILTERS);
+  const entries = useUserList((s) => s.entries);
+  const listedIds = useMemo(() => listIds(entries), [entries]);
+  const [libraryShows, setLibraryShows] = useState<Map<string, LibraryShowSummary>>(new Map());
+
+  useEffect(() => {
+    let alive = true;
+    if (listedIds.length === 0) {
+      setLibraryShows(new Map());
+      return;
+    }
+    void getShowSummaries(listedIds.slice(0, 60), {
+      cancelled: () => !alive,
+    }).then((resolved) => {
+      if (alive) setLibraryShows(resolved);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [listedIds]);
+
+  const tasteProfile = useMemo(
+    () => buildTasteProfile(entries, libraryShows as Map<string, TasteShowLike>),
+    [entries, libraryShows]
+  );
 
   const q = params.get("q") ?? "";
   const types = params.get("types") ?? "";
@@ -84,35 +129,47 @@ export default function Browse() {
   const editQuery = (text: string) => {
     setQInput(text);
     window.clearTimeout(timer.current);
-    if (text !== q) timer.current = window.setTimeout(() => patch({ q: text }), 400);
+    if (text !== q) timer.current = window.setTimeout(() => patch({ q: text }), 140);
   };
+
+  const currentQueryKey = JSON.stringify([q, types, genres, season, year, studio, sort, page]);
 
   useEffect(() => {
     let alive = true;
+    const controller = createAbortController();
     setLoading(true);
     setError(false);
-    searchShows({
-      query: q || undefined,
-      types: types || undefined,
-      genres: genres || undefined,
-      season: season ? (season as "Winter" | "Spring" | "Summer" | "Fall") : undefined,
-      year: year ? Number(year) : undefined,
-      studios: studio || undefined,
-      sortBy: sort,
-      page,
-      limit: LIMIT,
-    })
+    searchShows(
+      {
+        query: q || undefined,
+        types: types || undefined,
+        genres: genres || undefined,
+        season: season ? (season as "Winter" | "Spring" | "Summer" | "Fall") : undefined,
+        year: year ? Number(year) : undefined,
+        studios: studio || undefined,
+        sortBy: sort,
+        page,
+        limit: LIMIT,
+      },
+      { signal: controller.signal }
+    )
       .then((p) => {
         if (!alive) return;
         setResults(p.shows);
         setTotal(p.total);
+        setLoadedQueryKey(currentQueryKey);
       })
-      .catch(() => alive && setError(true))
+      .catch(() => {
+        if (!alive) return;
+        setError(true);
+        setLoadedQueryKey(currentQueryKey);
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
+      controller.abort();
     };
-  }, [q, types, genres, season, year, studio, sort, page]);
+  }, [currentQueryKey, q, types, genres, season, year, studio, sort, page]);
 
   const totalPages = useMemo(
     () => Math.min(100, Math.max(1, Math.ceil(total / LIMIT))),
@@ -137,6 +194,43 @@ export default function Browse() {
     (season ? 1 : 0) +
     (year ? 1 : 0) +
     (studio ? 1 : 0);
+
+  const trimmedDraft = qInput.trim();
+  const isDraftAhead = trimmedDraft !== q.trim();
+  const instantLocalMatches = useMemo(() => {
+    if (!trimmedDraft || page !== 1 || activeCount > 0) return [];
+    ensureLocalIndexHydrated(hydrateSearchIndexFromCache);
+    return matchLocalShows(trimmedDraft, LIMIT);
+  }, [trimmedDraft, page, activeCount]);
+
+  const isFetching = loading || loadedQueryKey !== currentQueryKey;
+
+  // Keep instant local matches visible immediately while the user types or while
+  // remote results load, avoiding skeleton wipes on every keystroke.
+  const displayResults = useMemo(() => {
+    if (trimmedDraft && (isDraftAhead || isFetching)) {
+      if (instantLocalMatches.length > 0) {
+        return isDraftAhead
+          ? instantLocalMatches
+          : mergeLiveSearchResults(instantLocalMatches, results, trimmedDraft, LIMIT);
+      }
+      if (results.length > 0 && isDraftAhead) {
+        return results;
+      }
+    }
+    return results;
+  }, [trimmedDraft, isDraftAhead, isFetching, instantLocalMatches, results]);
+
+  const visibleResults = useMemo(
+    () => applySmartFilters(displayResults, smartFilters, entries),
+    [displayResults, smartFilters, entries]
+  );
+
+  // Never flash empty state ("0 titles" / "No titles matched") while a query or
+  // filter change is still in flight.
+  const hasStaleFilterResults = loadedQueryKey !== currentQueryKey && !(trimmedDraft && instantLocalMatches.length > 0);
+  const showSkeletons = isFetching && (visibleResults.length === 0 || hasStaleFilterResults);
+  const isUpdatingInline = (isFetching || isDraftAhead) && !showSkeletons && visibleResults.length > 0;
 
   const clearAll = () => {
     setQInput("");
@@ -197,7 +291,7 @@ export default function Browse() {
           <p className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-[0.1em] text-white/50">
             Year
           </p>
-          <div className="no-scrollbar flex max-h-[92px] flex-wrap gap-1.5 overflow-y-auto">
+          <div className="no-scrollbar flex max-h-[92px] flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
             {YEARS.slice(0, 24).map((y) => (
               <FilterPill
                 key={y}
@@ -214,7 +308,7 @@ export default function Browse() {
         <p className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-[0.1em] text-white/50">
           Studio
         </p>
-        <div className="no-scrollbar flex max-h-[92px] flex-wrap gap-1.5 overflow-y-auto">
+        <div className="no-scrollbar flex max-h-[92px] flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
           {STUDIOS.map((s) => (
             <FilterPill
               key={s}
@@ -233,9 +327,13 @@ export default function Browse() {
       eyebrow="Catalog"
       title="Browse"
       subtitle={
-        loading
+        showSkeletons
           ? "Searching the catalog…"
-          : `${total.toLocaleString()} titles${activeCount ? ` · ${activeCount} filters active` : ""}`
+          : isUpdatingInline
+            ? `${displayResults.length.toLocaleString()} titles · Updating…`
+            : `${total.toLocaleString()} ${total === 1 ? "title" : "titles"}${
+                activeCount ? ` · ${activeCount} ${activeCount === 1 ? "filter" : "filters"} active` : ""
+              }`
       }
       action={
         <div className="flex items-center gap-2">
@@ -305,7 +403,7 @@ export default function Browse() {
 
         {/* results */}
         <div className="min-w-0">
-          <div data-tour="browse-sorts" className="no-scrollbar mb-4 flex gap-1.5 overflow-x-auto pb-1">
+          <div data-tour="browse-sorts" className="no-scrollbar mb-3 flex gap-1.5 overflow-x-auto overscroll-x-contain pb-1">
             {SORTS.map((s) => (
               <FilterPill
                 key={s.value}
@@ -316,7 +414,13 @@ export default function Browse() {
             ))}
           </div>
 
-          {loading ? (
+          <SmartFilterBar
+            filters={smartFilters}
+            onChange={setSmartFilters}
+            className="mb-4"
+          />
+
+          {showSkeletons ? (
             <div
               className={
                 view === "grid"
@@ -328,13 +432,13 @@ export default function Browse() {
                 <PosterSkeleton key={i} />
               ))}
             </div>
-          ) : error ? (
+          ) : error && displayResults.length === 0 ? (
             <Card>
               <p className="py-10 text-center text-[13.5px] text-[var(--ink-soft)]">
                 The catalog didn't respond. It may be rate-limiting — try again shortly.
               </p>
             </Card>
-          ) : results.length === 0 ? (
+          ) : visibleResults.length === 0 ? (
             <Card>
               <p className="py-10 text-center text-[13.5px] text-[var(--ink-soft)]">
                 No titles matched. Try loosening a filter.
@@ -342,14 +446,27 @@ export default function Browse() {
             </Card>
           ) : view === "grid" ? (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
-              {results.map((s) => (
-                <AnimeCard key={s._id} show={s} />
-              ))}
+              {visibleResults.map((s, idx) => {
+                const enriched: TasteShowLike = {
+                  ...s,
+                  genres: genres ? genres.split(",") : undefined,
+                  studios: studio ? [studio] : undefined,
+                };
+                const match = computeTasteMatch(enriched, tasteProfile);
+                return (
+                  <AnimeCard
+                    key={s._id}
+                    show={s}
+                    priority={idx < 8}
+                    tasteMatch={match?.percent ?? null}
+                  />
+                );
+              })}
             </div>
           ) : (
             <Card flush>
               <div className="px-2 py-2">
-                {results.map((s) => (
+                {visibleResults.map((s) => (
                   <Link
                     key={s._id}
                     to={`/anime/${s._id}`}
@@ -358,6 +475,8 @@ export default function Browse() {
                     <img
                       src={s.thumbnail ?? undefined}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       className="h-[66px] w-[46px] shrink-0 rounded-[12px] object-cover"
                     />
                     <div className="min-w-0 flex-1">

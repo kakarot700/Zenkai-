@@ -417,8 +417,8 @@ const UpcomingEpisodesCard: React.FC<UpcomingEpisodesCardProps> = ({
               </div>
               <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
                 <div
-                  className="h-full rounded-full bg-[var(--accent)] transition-all duration-500"
-                  style={{ width: `${progressPct}%` }}
+                  className="h-full w-full origin-left rounded-full bg-[var(--accent)] transition-transform duration-500"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})` }}
                 />
               </div>
             </div>

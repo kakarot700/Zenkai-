@@ -1,26 +1,51 @@
-import { createClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { Capacitor } from "@capacitor/core";
 import { resolveAuthRedirectUrl } from "@/lib/authRedirect";
 
-const url = import.meta.env.VITE_SUPABASE_URL?.trim();
-const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
+const url =
+  typeof import.meta.env !== "undefined"
+    ? import.meta.env.VITE_SUPABASE_URL?.trim()
+    : undefined;
+const publishableKey =
+  typeof import.meta.env !== "undefined"
+    ? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
+    : undefined;
 
-/** A null client keeps local browsing functional before deployment is configured. */
-export const supabase =
-  url && publishableKey
-    ? createClient(url, publishableKey, {
-        auth: {
-          autoRefreshToken: true,
-          persistSession: true,
-          detectSessionInUrl: !Capacitor.isNativePlatform(),
-          flowType: "pkce",
-        },
-      })
-    : null;
+export const isSupabaseConfigured = Boolean(url && publishableKey);
 
-export const isSupabaseConfigured = Boolean(supabase);
+let supabaseClientPromise: Promise<SupabaseClient | null> | null = null;
+
+/**
+ * Lazily loads `@supabase/supabase-js` only when deployment credentials are
+ * configured, keeping the SDK out of the synchronous entry chunk.
+ */
+export function getSupabaseClient(): Promise<SupabaseClient | null> {
+  if (!url || !publishableKey) {
+    return Promise.resolve(null);
+  }
+  if (!supabaseClientPromise) {
+    supabaseClientPromise = import("@supabase/supabase-js")
+      .then(({ createClient }) =>
+        createClient(url, publishableKey, {
+          auth: {
+            autoRefreshToken: true,
+            persistSession: true,
+            detectSessionInUrl: !Capacitor.isNativePlatform(),
+            flowType: "pkce",
+          },
+        })
+      )
+      .catch((error) => {
+        supabaseClientPromise = null;
+        throw error;
+      });
+  }
+  return supabaseClientPromise;
+}
 export const authRedirectUrl = (
-  import.meta.env.VITE_SUPABASE_REDIRECT_URL?.trim() ||
+  (typeof import.meta.env !== "undefined"
+    ? import.meta.env.VITE_SUPABASE_REDIRECT_URL?.trim()
+    : undefined) ||
   "https://zenkai.devs.surf"
 ).replace(/\/$/, "");
 

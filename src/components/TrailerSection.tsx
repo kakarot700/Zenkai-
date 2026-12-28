@@ -153,6 +153,7 @@ const TrailerSection: React.FC<TrailerSectionProps> = ({
                     src={activeThumb.url}
                     alt={`${title} trailer preview`}
                     referrerPolicy="no-referrer"
+                    decoding="async"
                     onError={stepThumbnail}
                     onLoad={(e) => {
                       // YouTube serves a 120×90 grey placeholder when maxresdefault.jpg is missing
@@ -203,11 +204,11 @@ const TrailerSection: React.FC<TrailerSectionProps> = ({
             aria-modal="true"
             aria-label={`${title} trailer theater`}
             data-testid="trailer-theater-modal"
-            className="fixed inset-0 z-[200] flex items-center justify-center bg-black/88 p-4 backdrop-blur-2xl sm:p-6"
+            className="liquid-dialog-backdrop fixed inset-0 z-[200] flex items-center justify-center bg-black/80 p-4 sm:p-6"
             onClick={() => setTheater(false)}
           >
             <div
-              className="w-full max-w-5xl overflow-hidden rounded-[24px] border border-white/15 bg-[#0a0f1f] shadow-[0_32px_96px_-16px_rgba(0,0,0,0.95)]"
+              className="glass-strong liquid-light w-full max-w-5xl overflow-hidden rounded-[24px] shadow-[0_32px_96px_-16px_rgba(0,0,0,0.85)]"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">

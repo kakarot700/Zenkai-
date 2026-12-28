@@ -360,7 +360,7 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
                               alt=""
                               loading="lazy"
                               className="h-full w-full object-cover"
-                            />
+                              decoding="async" />
                           ) : (
                             <span className="flex h-full items-center justify-center text-[10px] text-white/45">
                               EP
@@ -477,7 +477,7 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
                                   alt=""
                                   loading="lazy"
                                   className="h-12 w-9 shrink-0 rounded-[9px] object-cover"
-                                />
+                                  decoding="async" />
                                 <span className="min-w-0 flex-1">
                                   <span className="block truncate text-[12.5px] font-semibold text-[var(--ink)]">
                                     {slot.title}
@@ -564,7 +564,7 @@ export default function NotificationCenter({ onClose }: { onClose: () => void })
                               alt=""
                               loading="lazy"
                               className="h-full w-full object-cover"
-                            />
+                              decoding="async" />
                           )}
                         </span>
                         <span className="min-w-0 flex-1">

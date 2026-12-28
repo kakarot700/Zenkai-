@@ -47,6 +47,11 @@ const clock = (seconds: number): string => {
 
 /** The line under the progress bar: what is happening, and how long it took. */
 export function progressText(job: JobProgress): string {
+  if (job.stage === "paused") {
+    return job.total
+      ? `Waiting for connection… (${job.done ?? 0} of ${job.total} segments)`
+      : "Waiting for connection…";
+  }
   if (job.stage === "downloading" && job.total) {
     return [
       `${job.done ?? 0} of ${job.total} segments`,

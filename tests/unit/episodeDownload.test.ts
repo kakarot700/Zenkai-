@@ -2,12 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   canSaveEpisode,
+  clearPlaylistCache,
+  computeAdaptiveHedgeDelayMs,
   computeHedgeDelayMs,
+  EARLY_HEDGE_FALLBACK_MS,
+  EARLY_HEDGE_MIN_MS,
+  getCachedPlaylist,
   loadMedia,
+  PLAYLIST_CACHE_TTL_MS,
   probeMedia,
   saveEpisode,
   shouldHedgeSegment,
   type EpisodeSaveResult,
+  type OfflineMonitor,
 } from "../../src/lib/episodeDownload";
 import { createTransport } from "../../src/lib/transport";
 
@@ -836,4 +843,768 @@ test("onlyMp4 refuses silent .ts fallback when transmuxing fails", async () => {
     /converted to MP4/i
   );
 });
+
+/* ── remux worker lifecycle & disposal ─────────────────────────────────── */
+
+function installFakeRemuxWorker() {
+  type Listener = (ev: { data?: unknown }) => void;
+  const workers: { terminated: number }[] = [];
+
+  class FakeRemuxWorker {
+    terminated = 0;
+    private listeners = new Map<string, Set<Listener>>();
+
+    constructor() {
+      workers.push(this);
+    }
+
+    addEventListener(type: string, cb: Listener) {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(cb);
+    }
+
+    removeEventListener(type: string, cb: Listener) {
+      this.listeners.get(type)?.delete(cb);
+    }
+
+    postMessage(msg: { type?: string }) {
+      if (msg.type === "init") {
+        queueMicrotask(() => {
+          for (const cb of [...(this.listeners.get("message") ?? [])]) {
+            cb({ data: { type: "ready", ok: true } });
+          }
+        });
+      } else if (msg.type === "push") {
+        queueMicrotask(() => {
+          for (const cb of [...(this.listeners.get("message") ?? [])]) {
+            cb({ data: { type: "hasInit" } });
+          }
+        });
+      } else if (msg.type === "finish") {
+        queueMicrotask(() => {
+          const fakeMp4 = new Uint8Array([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0]);
+          for (const cb of [...(this.listeners.get("message") ?? [])]) {
+            cb({ data: { type: "done", buffer: fakeMp4.buffer } });
+          }
+        });
+      }
+    }
+
+    terminate() {
+      this.terminated += 1;
+    }
+  }
+
+  const g = globalThis as unknown as { Worker?: unknown; window?: unknown };
+  const prevWorker = g.Worker;
+  const prevWindow = g.window;
+  g.Worker = FakeRemuxWorker;
+  g.window = {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  };
+
+  return {
+    workers,
+    liveCount: () => workers.filter((w) => w.terminated === 0).length,
+    restore: () => {
+      if (prevWorker === undefined) delete g.Worker;
+      else g.Worker = prevWorker;
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+    },
+  };
+}
+
+test("remux worker is terminated on user abort, maxBytes overflow, segment failure, and failover", async () => {
+  const env = installFakeRemuxWorker();
+  try {
+    // 1. User abort mid-download
+    const controller = new AbortController();
+    const abortFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("media.m3u8")) return new Response(numbered(4));
+      if (url.includes("piece0.ts")) {
+        controller.abort();
+        return new Response(new Uint8Array([0x47, 1, 2]));
+      }
+      return new Response(new Uint8Array([0x47, 3, 4]));
+    }) as unknown as typeof fetch;
+
+    await assert.rejects(
+      saveEpisode({
+        embedUrl: EMBED,
+        basename: "abort-worker",
+        mediaUrl: "https://cdn.test/media.m3u8",
+        fetchImpl: abortFetch,
+        signal: controller.signal,
+        concurrency: 1,
+      }),
+      /cancelled|abort/i
+    );
+    assert.equal(env.workers.length, 1, "abort test spawned one worker");
+    assert.equal(env.liveCount(), 0, "user abort terminated the worker immediately");
+
+    // 2. maxBytes overflow
+    const overflowFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("media.m3u8")) return new Response(numbered(3));
+      return new Response(new Uint8Array(64));
+    }) as unknown as typeof fetch;
+
+    await assert.rejects(
+      saveEpisode({
+        embedUrl: EMBED,
+        basename: "overflow-worker",
+        mediaUrl: "https://cdn.test/media.m3u8",
+        fetchImpl: overflowFetch,
+        maxBytes: 32,
+        concurrency: 1,
+      }),
+      /lower quality|download a clip/i
+    );
+    assert.equal(env.workers.length, 2, "overflow test spawned a second worker");
+    assert.equal(env.liveCount(), 0, "maxBytes overflow terminated the worker");
+
+    // 3. Segment fetch failure + multi-source failover (attempt 1 fails, attempt 2 succeeds)
+    const failingSourceFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("media.m3u8")) return new Response(numbered(2));
+      if (url.includes("piece1.ts")) throw new TypeError("source died mid-download");
+      return new Response(new Uint8Array([0x47, 1, 2]));
+    }) as unknown as typeof fetch;
+
+    await assert.rejects(
+      saveEpisode({
+        embedUrl: EMBED,
+        basename: "failover-source-1",
+        mediaUrl: "https://cdn.test/media.m3u8",
+        fetchImpl: failingSourceFetch,
+        concurrency: 1,
+      }),
+      /source died/i
+    );
+    assert.equal(env.workers.length, 3, "failed source spawned a worker");
+    assert.equal(env.liveCount(), 0, "segment failure terminated the worker before failover");
+
+    const backupSourceFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("media.m3u8")) return new Response(numbered(2));
+      return new Response(new Uint8Array([0x47, 1, 2]));
+    }) as unknown as typeof fetch;
+
+    const recovered = await saveEpisode({
+      embedUrl: EMBED,
+      basename: "failover-source-2",
+      mediaUrl: "https://cdn.test/media.m3u8",
+      fetchImpl: backupSourceFetch,
+      concurrency: 1,
+    });
+    assert.equal(recovered.container, "mp4");
+    assert.equal(env.workers.length, 4, "backup source used a fresh worker");
+    assert.equal(env.liveCount(), 0, "zero live workers remain after multi-source failover");
+  } finally {
+    env.restore();
+  }
+});
+
+/* ── Phase 1: straggler hedging with custom fetchImpl, playlist cache, offline auto-pause ── */
+
+test("straggler hedging works with custom fetchImpl and aborts the losing request cleanly", async () => {
+  clearPlaylistCache();
+  const requests = new Map<string, number>();
+  let slowPrimaryAborted = false;
+
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("hedge-media.m3u8")) return new Response(numbered(2));
+
+    const attempt = (requests.get(url) ?? 0) + 1;
+    requests.set(url, attempt);
+
+    if (url.includes("piece1.ts") && attempt === 1) {
+      // First request stalls until aborted by the faster hedged backup.
+      return new Promise<Response>((_resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("primary timed out")), 1500);
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            slowPrimaryAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          },
+          { once: true }
+        );
+      });
+    }
+
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+    return new Response(new Uint8Array([idx + 10]));
+  }) as unknown as typeof fetch;
+
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "hedged-custom-fetch",
+    mediaUrl: "https://cdn.test/hedge-media.m3u8",
+    fetchImpl,
+    hedgeStragglers: true,
+    hedgeDelayMs: 25,
+    concurrency: 2,
+    remux: () => null,
+  });
+
+  assert.equal(requests.get("https://cdn.test/piece1.ts"), 2, "hedged backup fired for stalled segment");
+  assert.equal(slowPrimaryAborted, true, "losing primary request was cleanly aborted when hedge won");
+  const bytes = new Uint8Array(await result.files[0].blob.arrayBuffer());
+  assert.deepEqual([...bytes], [10, 11]);
+});
+
+test("probeMedia caches media playlist text so saveEpisode skips re-fetching, and expires after TTL", async () => {
+  clearPlaylistCache();
+  let masterFetches = 0;
+  let variantFetches = 0;
+  const masterUrl = "https://cdn.test/cache-test/master.m3u8";
+  const variantUrl = "https://cdn.test/cache-test/720.m3u8";
+
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === masterUrl) {
+      masterFetches += 1;
+      return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720.m3u8\n");
+    }
+    if (url === variantUrl) {
+      variantFetches += 1;
+      return new Response(numbered(2));
+    }
+    return new Response(new Uint8Array([1, 2]));
+  }) as unknown as typeof fetch;
+
+  const t0 = Date.now();
+  const probe1 = await probeMedia(masterUrl, { fetchImpl, maxHeight: 1080, now: t0 });
+  assert.equal(probe1.autoUrl, variantUrl);
+  assert.equal(masterFetches, 1);
+  assert.equal(variantFetches, 1);
+  assert.ok(getCachedPlaylist(variantUrl, t0), "variant playlist is cached");
+
+  // Second probe within TTL hits probe cache with zero network requests.
+  const probe2 = await probeMedia(masterUrl, { fetchImpl, maxHeight: 1080, now: t0 + 1000 });
+  assert.equal(probe2.autoUrl, variantUrl);
+  assert.equal(masterFetches, 1);
+  assert.equal(variantFetches, 1);
+
+  // saveEpisode with probed mediaUrl reuses cached playlist text without re-fetching 720.m3u8.
+  const saved = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "cache-reuse",
+    mediaUrl: probe1.autoUrl,
+    fetchImpl,
+    remux: () => null,
+  });
+  assert.equal(saved.segments, 2);
+  assert.equal(variantFetches, 1, "saveEpisode reused cached media playlist text");
+
+  // After TTL expires, cached entry is evicted and probeMedia re-fetches.
+  assert.equal(getCachedPlaylist(variantUrl, t0 + PLAYLIST_CACHE_TTL_MS + 1), undefined);
+  await probeMedia(masterUrl, { fetchImpl, maxHeight: 1080, now: t0 + PLAYLIST_CACHE_TTL_MS + 1 });
+  assert.equal(masterFetches, 2);
+  assert.equal(variantFetches, 2);
+  clearPlaylistCache();
+});
+
+function createFakeOfflineMonitor(initiallyOnline = true) {
+  let online = initiallyOnline;
+  const onOnlineSet = new Set<() => void>();
+  const onOfflineSet = new Set<() => void>();
+  const monitor: OfflineMonitor = {
+    isOnline: () => online,
+    subscribe(onOnline, onOffline) {
+      onOnlineSet.add(onOnline);
+      onOfflineSet.add(onOffline);
+      return () => {
+        onOnlineSet.delete(onOnline);
+        onOfflineSet.delete(onOffline);
+      };
+    },
+  };
+  return {
+    monitor,
+    goOffline() {
+      online = false;
+      for (const fn of [...onOfflineSet]) fn();
+    },
+    goOnline() {
+      online = true;
+      for (const fn of [...onOnlineSet]) fn();
+    },
+    listenerCount: () => onOnlineSet.size + onOfflineSet.size,
+  };
+}
+
+test("offline drop auto-pauses without burning retry counts and auto-resumes when back online", async () => {
+  clearPlaylistCache();
+  const net = createFakeOfflineMonitor(true);
+  const pauseEvents: boolean[] = [];
+  const attempts = new Map<string, number>();
+  let droppedOnce = false;
+
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("offline-resume.m3u8")) return new Response(numbered(4));
+
+    const count = (attempts.get(url) ?? 0) + 1;
+    attempts.set(url, count);
+
+    if (url.includes("piece1.ts") && !droppedOnce) {
+      droppedOnce = true;
+      net.goOffline();
+      // Schedule reconnect shortly after going offline.
+      setTimeout(() => net.goOnline(), 40);
+      throw new TypeError("Failed to fetch");
+    }
+
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+    return new Response(new Uint8Array([idx]));
+  }) as unknown as typeof fetch;
+
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "offline-resume",
+    mediaUrl: "https://cdn.test/offline-resume.m3u8",
+    fetchImpl,
+    concurrency: 1,
+    offlineMonitor: net.monitor,
+    reconnectProbeIntervalMs: 500,
+    onPauseChange: (paused) => pauseEvents.push(paused),
+    remux: () => null,
+  });
+
+  assert.deepEqual(pauseEvents, [true, false], "paused on offline drop and resumed on online event");
+  assert.equal(result.segments, 4);
+  const bytes = new Uint8Array(await result.files[0].blob.arrayBuffer());
+  assert.deepEqual([...bytes], [0, 1, 2, 3]);
+  assert.equal(net.listenerCount(), 0, "offline listeners cleaned up after completion");
+});
+
+test("consecutive distinct-segment network failures auto-pause and user cancellation aborts cleanly while paused", async () => {
+  clearPlaylistCache();
+  // 1. Consecutive distinct-segment failures trigger auto-pause and then resume via periodic probe.
+  const net = createFakeOfflineMonitor(true);
+  let outage = true;
+  const pauseEvents: boolean[] = [];
+
+  const recoveringFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("consec.m3u8")) return new Response(numbered(4));
+    if (outage) {
+      throw new TypeError("Failed to fetch");
+    }
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+    return new Response(new Uint8Array([idx]));
+  }) as unknown as typeof fetch;
+
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "consec-recover",
+    mediaUrl: "https://cdn.test/consec.m3u8",
+    fetchImpl: recoveringFetch,
+    concurrency: 3,
+    offlineMonitor: net.monitor,
+    consecutiveFailurePauseThreshold: 2,
+    reconnectProbeIntervalMs: 60,
+    onPauseChange: (paused) => {
+      pauseEvents.push(paused);
+      if (paused) {
+        // Network recovers while paused
+        outage = false;
+      }
+    },
+    remux: () => null,
+  });
+
+  assert.ok(pauseEvents.includes(true), "entered paused state after consecutive segment failures");
+  assert.equal(pauseEvents[pauseEvents.length - 1], false, "resumed cleanly");
+  assert.equal(result.segments, 4);
+
+  // 2. User cancellation while paused aborts immediately.
+  const pausedNet = createFakeOfflineMonitor(false);
+  const controller = new AbortController();
+  const cancelFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("cancel-paused.m3u8")) return new Response(numbered(2));
+    return new Response(new Uint8Array([1]));
+  }) as unknown as typeof fetch;
+
+  await assert.rejects(
+    saveEpisode({
+      embedUrl: EMBED,
+      basename: "cancel-while-paused",
+      mediaUrl: "https://cdn.test/cancel-paused.m3u8",
+      fetchImpl: cancelFetch,
+      signal: controller.signal,
+      offlineMonitor: pausedNet.monitor,
+      reconnectProbeIntervalMs: 5_000,
+      onPauseChange: (paused) => {
+        if (paused) setTimeout(() => controller.abort(), 15);
+      },
+      remux: () => null,
+    }),
+    /cancelled|abort/i
+  );
+  assert.equal(pausedNet.listenerCount(), 0, "offline listeners cleaned up on abort");
+});
+
+test("external Tier 1 FSA diskSink receives full MP4 bytes and finalize() is called for MPEG-TS HLS (browser Worker + Node)", async () => {
+  const { createFsaSink } = await import("../../src/lib/diskSink");
+  const { readFileSync } = await import("node:fs");
+
+  function makeRecordingFsaHandle(name: string) {
+    let buf = new Uint8Array(0);
+    let closed = false;
+    const handle = {
+      name,
+      async createWritable() {
+        return {
+          async write(
+            arg:
+              | Uint8Array<ArrayBuffer>
+              | ArrayBuffer
+              | { type: "write"; position: number; data: Uint8Array<ArrayBuffer> }
+          ) {
+            let pos: number;
+            let data: Uint8Array;
+            if (arg instanceof Uint8Array) {
+              pos = buf.byteLength;
+              data = arg;
+            } else if (arg instanceof ArrayBuffer) {
+              pos = buf.byteLength;
+              data = new Uint8Array(arg);
+            } else {
+              pos = arg.position;
+              data = arg.data;
+            }
+            const end = pos + data.byteLength;
+            if (end > buf.byteLength) {
+              const next = new Uint8Array(end);
+              next.set(buf, 0);
+              buf = next;
+            }
+            buf.set(data, pos);
+          },
+          async close() {
+            closed = true;
+          },
+        };
+      },
+      async getFile() {
+        return new File([buf], name, { type: "video/mp4" });
+      },
+    };
+    return {
+      handle,
+      isClosed: () => closed,
+      getBytes: () => buf,
+    };
+  }
+
+  // 1. Browser Worker path (FakeRemuxWorker + Tier 1 FSA diskSink)
+  const env = installFakeRemuxWorker();
+  try {
+    const rec = makeRecordingFsaHandle("worker-fsa.mp4");
+    const fsaSink = await createFsaSink(rec.handle, "worker-fsa.mp4", "video/mp4");
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("media.m3u8")) return new Response(numbered(2));
+      return new Response(new Uint8Array([0x47, 1, 2, 3]));
+    }) as unknown as typeof fetch;
+
+    const result = await saveEpisode({
+      embedUrl: EMBED,
+      basename: "worker-fsa",
+      mediaUrl: "https://cdn.test/media.m3u8",
+      fetchImpl,
+      diskSink: fsaSink,
+      concurrency: 1,
+    });
+
+    assert.equal(result.container, "mp4");
+    assert.equal(result.sinkTier, "fsa");
+    assert.equal(result.savedToDisk, true);
+    assert.equal(rec.isClosed(), true, "FSA writable.close() must be called via finalize()");
+    const out = rec.getBytes();
+    assert.equal(out.byteLength, 12, "FSA sink received all MP4 bytes from worker");
+    assert.equal(String.fromCharCode(...out.subarray(4, 8)), "ftyp");
+  } finally {
+    env.restore();
+  }
+
+  // 2. Real MPEG-TS transmuxer path (StreamingMp4Builder + Tier 1 FSA diskSink)
+  const segment = readFileSync(new URL("../fixtures/segment.mpegts", import.meta.url));
+  const segBuf = segment.buffer.slice(
+    segment.byteOffset,
+    segment.byteOffset + segment.byteLength
+  ) as ArrayBuffer;
+  const recReal = makeRecordingFsaHandle("real-fsa.mp4");
+  const fsaReal = await createFsaSink(recReal.handle, "real-fsa.mp4", "video/mp4");
+  const { fetchImpl: realFetch } = goodPlayer("#EXTM3U\n#EXTINF:6,\nhttps://cdn.test/fixture.ts\n", {
+    "fixture.ts": () => new Response(segBuf),
+  });
+
+  const realResult = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "real-fsa",
+    fetchImpl: realFetch,
+    diskSink: fsaReal,
+  });
+
+  assert.equal(realResult.container, "mp4");
+  assert.equal(realResult.sinkTier, "fsa");
+  assert.equal(realResult.savedToDisk, true);
+  assert.equal(recReal.isClosed(), true, "FSA writable.close() called on real MPEG-TS remux");
+  const realOut = recReal.getBytes();
+  assert.ok(realOut.byteLength > 1000, "FSA sink received complete remuxed MP4 bytes");
+  assert.equal(String.fromCharCode(...realOut.subarray(4, 8)), "ftyp");
+  assert.ok(Buffer.from(realOut).includes(Buffer.from("moov", "ascii")), "MP4 contains moov");
+});
+
+test("failure-induced pause runs bounded HEAD no-store connectivity probe before auto-resuming", async () => {
+  clearPlaylistCache();
+  const net = createFakeOfflineMonitor(true);
+  let outage = true;
+  let probeCalls = 0;
+  let probeTimedOutCount = 0;
+  const probeInits: Array<{ url: string; method?: string; cache?: RequestCache; hasSignal: boolean }> = [];
+  const pauseEvents: boolean[] = [];
+
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("probe-check.m3u8")) return new Response(numbered(4));
+
+    if (url.includes("/api/health")) {
+      probeCalls += 1;
+      probeInits.push({
+        url,
+        method: init?.method,
+        cache: init?.cache,
+        hasSignal: init?.signal instanceof AbortSignal,
+      });
+      // Probe 1: fails with 503 -> must stay paused
+      if (probeCalls === 1) {
+        return new Response("unavailable", { status: 503 });
+      }
+      // Probe 2: hangs until bounded probe timeout aborts it -> must stay paused
+      if (probeCalls === 2) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              probeTimedOutCount += 1;
+              reject(new DOMException("Probe timed out", "AbortError"));
+            },
+            { once: true }
+          );
+        });
+      }
+      // Probe 3: connectivity recovered -> allow resume
+      outage = false;
+      return new Response(null, { status: 200 });
+    }
+
+    if (outage) {
+      throw new TypeError("Failed to fetch");
+    }
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+    return new Response(new Uint8Array([idx]));
+  }) as unknown as typeof fetch;
+
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "probe-resume",
+    mediaUrl: "https://cdn.test/probe-check.m3u8",
+    fetchImpl,
+    concurrency: 3,
+    offlineMonitor: net.monitor,
+    consecutiveFailurePauseThreshold: 2,
+    reconnectProbeIntervalMs: 50,
+    reconnectProbeTimeoutMs: 60,
+    onPauseChange: (paused) => pauseEvents.push(paused),
+    remux: () => null,
+  });
+
+  assert.equal(probeCalls, 3, "retried connectivity probe until reachable instead of resuming blindly");
+  assert.equal(probeTimedOutCount, 1, "hanging connectivity probe was aborted by bounded timeout");
+  assert.equal(probeInits[0]?.method, "HEAD");
+  assert.equal(probeInits[0]?.cache, "no-store");
+  assert.equal(probeInits[0]?.hasSignal, true);
+  assert.deepEqual(pauseEvents, [true, false], "stayed paused across failed probes and resumed once reachable");
+  assert.equal(result.segments, 4);
+});
+
+test("pipelined segmentCache.put() overlaps slow cache writes with parallel network fetches", async () => {
+  clearPlaylistCache();
+  const segmentCount = 6;
+  const cacheDelayMs = 45;
+  const cached = new Map<number, ArrayBuffer>();
+  let putCompleted = 0;
+  let inFlightCacheWrites = 0;
+  let peakCacheWrites = 0;
+
+  const slowCache = {
+    cacheKey: "test-pipelined",
+    async put(index: number, data: ArrayBuffer) {
+      inFlightCacheWrites += 1;
+      peakCacheWrites = Math.max(peakCacheWrites, inFlightCacheWrites);
+      await new Promise((r) => setTimeout(r, cacheDelayMs));
+      cached.set(index, data.slice(0));
+      putCompleted += 1;
+      inFlightCacheWrites -= 1;
+      return true;
+    },
+    async get(index: number) {
+      return cached.get(index) ?? null;
+    },
+    async sizeOf(index: number) {
+      return cached.get(index)?.byteLength ?? 0;
+    },
+    async clear() {
+      cached.clear();
+    },
+  };
+
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("pipelined.m3u8")) return new Response(numbered(segmentCount));
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+    await new Promise((r) => setTimeout(r, 8));
+    return new Response(new Uint8Array([idx, idx + 1]));
+  }) as unknown as typeof fetch;
+
+  const startedAt = Date.now();
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "pipelined-cache",
+    mediaUrl: "https://cdn.test/pipelined.m3u8",
+    fetchImpl,
+    concurrency: 3,
+    segmentCache: slowCache,
+    remux: () => null,
+  });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(result.segments, segmentCount);
+  assert.equal(putCompleted, segmentCount, "all segments were persisted before saveEpisode resolved");
+  assert.ok(peakCacheWrites >= 2, `cache writes overlapped asynchronously (peak=${peakCacheWrites})`);
+  assert.ok(
+    elapsedMs < segmentCount * cacheDelayMs,
+    `pipelined download (${elapsedMs}ms) beat sequential cache serialization (${segmentCount * cacheDelayMs}ms)`
+  );
+});
+
+test("segment retries honor Retry-After on HTTP 429 and recover cleanly", async () => {
+  clearPlaylistCache();
+  let piece0Tries = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("ratelimit.m3u8")) return new Response(numbered(2));
+    if (url.includes("piece0.ts")) {
+      piece0Tries += 1;
+      if (piece0Tries === 1) {
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        });
+      }
+    }
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+    return new Response(new Uint8Array([idx]));
+  }) as unknown as typeof fetch;
+
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "retry-after",
+    mediaUrl: "https://cdn.test/ratelimit.m3u8",
+    fetchImpl,
+    concurrency: 2,
+    remux: () => null,
+  });
+
+  assert.equal(piece0Tries, 2, "retried once after 429");
+  assert.equal(result.segments, 2);
+});
+
+test("computeAdaptiveHedgeDelayMs provides bounded cold-start and warm-up delays before 4 samples", () => {
+  // 0 samples: bounded cold-start fallback instead of disabling hedging
+  assert.equal(computeAdaptiveHedgeDelayMs([], 0.9), EARLY_HEDGE_FALLBACK_MS);
+  assert.equal(computeAdaptiveHedgeDelayMs([], 0.15), 1_800);
+
+  // 1..3 samples: uses early median with EARLY_HEDGE_MIN_MS floor so one tiny fast segment never storms
+  assert.equal(computeAdaptiveHedgeDelayMs([80], 0.8), EARLY_HEDGE_MIN_MS);
+  assert.equal(computeAdaptiveHedgeDelayMs([1_200, 1_400], 0.8), computeHedgeDelayMs(1_400, 0.8));
+
+  // >= 4 samples: full steady-state rolling median
+  assert.equal(
+    computeAdaptiveHedgeDelayMs([100, 100, 100, 100], 0.05),
+    computeHedgeDelayMs(100, 0.05)
+  );
+});
+
+test("bounded early-segment straggler hedging caps concurrent hedges to prevent duplicate storms", async () => {
+  clearPlaylistCache();
+  const attempts = new Map<string, number>();
+  let concurrentHedges = 0;
+  let peakHedges = 0;
+
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("early-hedge-cap.m3u8")) return new Response(numbered(6));
+
+    const count = (attempts.get(url) ?? 0) + 1;
+    attempts.set(url, count);
+    const idx = Number(url.match(/piece(\d+)\.ts$/)?.[1] ?? 0);
+
+    if (count === 1) {
+      // All 6 primary requests stall for 120ms so early hedging triggers before 4 samples complete
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(new Uint8Array([idx]))), 120);
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+          },
+          { once: true }
+        );
+      });
+    }
+
+    // Hedged backups complete quickly after 25ms while we track peak concurrent hedges
+    concurrentHedges += 1;
+    peakHedges = Math.max(peakHedges, concurrentHedges);
+    await new Promise((r) => setTimeout(r, 25));
+    concurrentHedges -= 1;
+    return new Response(new Uint8Array([idx]));
+  }) as unknown as typeof fetch;
+
+  const result = await saveEpisode({
+    embedUrl: EMBED,
+    basename: "early-hedge-cap",
+    mediaUrl: "https://cdn.test/early-hedge-cap.m3u8",
+    fetchImpl,
+    concurrency: 6,
+    hedgeStragglers: true,
+    hedgeDelayMs: 20,
+    maxConcurrentHedges: 2,
+    remux: () => null,
+  });
+
+  assert.equal(result.segments, 6);
+  assert.ok(peakHedges >= 1, "at least one early straggler hedge fired");
+  assert.ok(peakHedges <= 2, `concurrent hedges stayed capped at <= 2 (peak=${peakHedges})`);
+  const hedgedSegments = [...attempts.values()].filter((c) => c >= 2).length;
+  assert.ok(hedgedSegments >= 2 && hedgedSegments <= 2, `expected 2 hedged segments under cap, got ${hedgedSegments}`);
+});
+
 

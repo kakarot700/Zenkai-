@@ -8,6 +8,7 @@ import {
   shouldPlayBrandIntro,
 } from "@/lib/brandIntroLogic";
 import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
+import { getAudioContextConstructor } from "@/lib/browserCompat";
 
 /** Per-process guard so Android cold starts always play once, never on route transitions. */
 let hasPlayedThisProcess = false;
@@ -18,10 +19,7 @@ let hasPlayedThisProcess = false;
  * suspends audio — zero console warnings, zero external media requests.
  */
 function playTheatricalChime(): () => void {
-  if (typeof window === "undefined") return () => undefined;
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx = getAudioContextConstructor();
   if (!AudioCtx) return () => undefined;
 
   let ctx: AudioContext | null = null;

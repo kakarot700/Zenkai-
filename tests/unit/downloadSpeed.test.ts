@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   AdaptivePoolTuner,
+  AIMDDownloadScheduler,
   computeConcurrencyPlan,
   type DeviceProfile,
 } from "../../src/lib/downloadSpeed";
@@ -20,9 +21,22 @@ test("computeConcurrencyPlan scales aggressively on desktop Turbo and protects l
   assert.equal(desktopTurbo.hedge, true);
 
   const mobileTurbo = computeConcurrencyPlan("turbo", FAST_NET, MOBILE_MID);
-  assert.equal(mobileTurbo.start, 18);
-  assert.equal(mobileTurbo.max, 30);
+  assert.equal(mobileTurbo.start, 22);
+  assert.equal(mobileTurbo.min, 10);
+  assert.equal(mobileTurbo.max, 32);
+  assert.equal(mobileTurbo.step, 4);
+  assert.equal(mobileTurbo.windowMs, 700);
+  assert.equal(mobileTurbo.samples, 3);
   assert.equal(mobileTurbo.hedge, true);
+
+  // Mobile 4G with stale 1.5 Mbps downlink estimate must NOT throttle Turbo down to 6 workers
+  const mobileTurboLowDownlink = computeConcurrencyPlan(
+    "turbo",
+    { effectiveType: "4g", downlinkMbps: 1.5, saveData: false },
+    MOBILE_MID
+  );
+  assert.equal(mobileTurboLowDownlink.start, 22);
+  assert.equal(mobileTurboLowDownlink.max, 32);
 
   const androidTurbo = computeConcurrencyPlan("turbo", FAST_NET, {
     ...MOBILE_MID,
@@ -40,8 +54,9 @@ test("computeConcurrencyPlan scales aggressively on desktop Turbo and protects l
   assert.equal(androidBalanced.max, 26);
 
   const lowRamTurbo = computeConcurrencyPlan("turbo", FAST_NET, PHONE_LOW_RAM);
-  assert.equal(lowRamTurbo.start, 12);
-  assert.equal(lowRamTurbo.max, 18);
+  assert.equal(lowRamTurbo.start, 14);
+  assert.equal(lowRamTurbo.max, 20);
+  assert.equal(lowRamTurbo.step, 3);
 
   const balancedDesktop = computeConcurrencyPlan("balanced", FAST_NET, DESKTOP_FAST);
   assert.equal(balancedDesktop.start, 16);
@@ -97,4 +112,51 @@ test("AdaptivePoolTuner climbs on healthy windows, trims gently on drops, and he
   const r3 = tuner.observe(12_000_000, 6_000);
   assert.ok(r3 > afterJitter, `expected recovery above ${afterJitter}, got ${r1} -> ${r2} -> ${r3}`);
   assert.ok(r3 <= 36);
+});
+
+test("AIMDDownloadScheduler ignores sub-250ms burst spikes and ramps fast without false halving", () => {
+  const aimd = new AIMDDownloadScheduler({
+    start: 22,
+    min: 10,
+    max: 32,
+    additiveStep: 4,
+    windowMs: 700,
+    samples: 3,
+    initialHedge: true,
+  });
+
+  // Prime clock on first segment completion
+  assert.equal(aimd.observe(2_000_000, 1_000), 22);
+  // 3 parallel segments arrive within 60ms -> must NOT compute a bogus 100 MB/s peakRate
+  assert.equal(aimd.observe(2_000_000, 1_020), 22);
+  assert.equal(aimd.observe(2_000_000, 1_040), 22);
+  assert.equal(aimd.observe(2_000_000, 1_060), 22);
+
+  // Next completion after >= 250ms evaluates cleanly and ramps by +4 to 26
+  assert.equal(aimd.observe(2_000_000, 1_400), 26);
+  // Steady 2 MB/s window must NOT trigger false congestion halving
+  assert.equal(aimd.observe(1_400_000, 2_100), 30);
+  assert.equal(aimd.shouldHedge, true);
+});
+
+test("AIMDDownloadScheduler requires 2 consecutive slow windows before suppressing hedging", () => {
+  const aimd = new AIMDDownloadScheduler({
+    start: 16,
+    min: 8,
+    max: 28,
+    additiveStep: 4,
+    windowMs: 700,
+    samples: 3,
+    initialHedge: true,
+    scarceBytesPerSec: 150 * 1024,
+  });
+
+  aimd.observe(0, 0);
+  // Single cold-start slow window (~80 KB/s): must keep hedging enabled
+  aimd.observe(80_000, 1_000);
+  assert.equal(aimd.shouldHedge, true, "single slow cold-start window must not kill early hedging");
+
+  // Second consecutive slow window confirms scarce origin and disables hedging
+  aimd.observe(80_000, 2_000);
+  assert.equal(aimd.shouldHedge, false, "two consecutive slow windows disable hedging");
 });

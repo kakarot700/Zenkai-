@@ -1,60 +1,33 @@
 import { useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-import { create } from "zustand";
-import { driver, type DriveStep, type Driver } from "driver.js";
-import "driver.js/dist/driver.css";
+import type { DriveStep, Driver } from "driver.js";
 import {
   SCREEN_SPOTLIGHT_TOURS,
-  markContextualTipSeen,
   markScreenTourCompleted,
   resolveSpotlightSteps,
   routeToScreenTourId,
   setHasSeenOnboarding,
   shouldLaunchSpotlightTour,
-  type ContextualTipId,
   type ScreenTourId,
 } from "@/lib/onboardingLogic";
+import { useSpotlightTourStore } from "@/lib/spotlightTourStore";
 
-interface SpotlightTourStore {
-  replayToken: number;
-  requestReplay: () => void;
-  pendingTour: { tourId: ScreenTourId; token: number } | null;
-  activeTour: ScreenTourId | null;
-  setActiveTour: (tourId: ScreenTourId | null) => void;
-  startScreenTour: (tourId: ScreenTourId) => void;
-  clearPendingTour: () => void;
-  hubOpen: boolean;
-  setHubOpen: (open: boolean) => void;
-  completionVersion: number;
-  bumpCompletion: () => void;
+let driverModulePromise: Promise<typeof import("driver.js")> | null = null;
+
+function loadDriverModule(): Promise<typeof import("driver.js")> {
+  if (!driverModulePromise) {
+    driverModulePromise = Promise.all([
+      import("driver.js"),
+      import("driver.js/dist/driver.css"),
+    ])
+      .then(([mod]) => mod)
+      .catch((error) => {
+        driverModulePromise = null;
+        throw error;
+      });
+  }
+  return driverModulePromise;
 }
-
-export const useSpotlightTourStore = create<SpotlightTourStore>((set) => ({
-  replayToken: 0,
-  requestReplay: () =>
-    set((s) => ({
-      replayToken: s.replayToken + 1,
-      pendingTour: { tourId: "home", token: s.replayToken + 1 },
-    })),
-  pendingTour: null,
-  activeTour: null,
-  setActiveTour: (activeTour) => set({ activeTour }),
-  startScreenTour: (tourId) => {
-    if (typeof window !== "undefined" && tourId !== "home") {
-      markContextualTipSeen(tourId as ContextualTipId, window.localStorage);
-    }
-    set((s) => ({
-      replayToken: s.replayToken + 1,
-      pendingTour: { tourId, token: s.replayToken + 1 },
-      hubOpen: false,
-    }));
-  },
-  clearPendingTour: () => set({ pendingTour: null }),
-  hubOpen: false,
-  setHubOpen: (hubOpen) => set({ hubOpen }),
-  completionVersion: 0,
-  bumpCompletion: () => set((s) => ({ completionVersion: s.completionVersion + 1 })),
-}));
 
 interface SpotlightTourProps {
   /** Wait until the opening brand intro finishes before highlighting Home. */
@@ -70,6 +43,22 @@ function isElementVisibleInLayout(selector: string): boolean {
   }
   const rect = el.getBoundingClientRect();
   return rect.width > 4 && rect.height > 4;
+}
+
+function hasOpenModalDialog(): boolean {
+  const dialogs = document.querySelectorAll('[role="dialog"], dialog[open]');
+  for (let i = 0; i < dialogs.length; i += 1) {
+    const el = dialogs[i];
+    if (el.getAttribute("data-testid") === "zenkai-spotlight-popover") continue;
+    if (!(el instanceof HTMLElement)) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -123,6 +112,7 @@ export default function SpotlightTour({ ready }: SpotlightTourProps) {
     const launchWithRetries = (attempt: number) => {
       rafId = window.requestAnimationFrame(() => {
         if (cancelled) return;
+        if (autoHomeLaunch && hasOpenModalDialog()) return;
 
         const isMobile = window.innerWidth < 768;
         const specSteps = SCREEN_SPOTLIGHT_TOURS[activeTourId];
@@ -149,63 +139,74 @@ export default function SpotlightTour({ ready }: SpotlightTourProps) {
           },
         }));
 
-        driverRef.current?.destroy();
+        void loadDriverModule()
+          .then(({ driver }) => {
+            if (cancelled) return;
+            if (autoHomeLaunch && hasOpenModalDialog()) return;
 
-        const finalize = () => {
-          setActiveTour(null);
-          markScreenTourCompleted(activeTourId, window.localStorage);
-          if (activeTourId === "home") {
-            setHasSeenOnboarding(true, window.localStorage);
-          }
-          bumpCompletion();
-        };
+            driverRef.current?.destroy();
 
-        const instance = driver({
-          animate: true,
-          smoothScroll: true,
-          allowClose: true,
-          overlayColor: "rgba(3, 7, 16, 0.78)",
-          stagePadding: 10,
-          stageRadius: 22,
-          popoverOffset: 14,
-          popoverClass: "zenkai-spotlight-popover",
-          showProgress: true,
-          progressText: "{{current}} of {{total}}",
-          showButtons: ["previous", "next", "close"],
-          prevBtnText: "Back",
-          nextBtnText: "Next",
-          doneBtnText: "Finish",
-          steps,
-          onPopoverRender: (popover, { driver: drv }) => {
-            popover.wrapper.setAttribute("data-testid", "zenkai-spotlight-popover");
-            popover.wrapper.setAttribute("data-tour-screen", activeTourId);
-            if (!drv.isLastStep() && !popover.footer.querySelector(".zenkai-driver-skip")) {
-              const skipBtn = document.createElement("button");
-              skipBtn.type = "button";
-              skipBtn.className = "zenkai-driver-skip";
-              skipBtn.textContent = "Skip";
-              skipBtn.setAttribute("data-testid", "zenkai-spotlight-skip");
-              skipBtn.addEventListener("click", (e) => {
-                e.preventDefault();
-                e.stopPropagation();
+            const finalize = () => {
+              setActiveTour(null);
+              markScreenTourCompleted(activeTourId, window.localStorage);
+              if (activeTourId === "home") {
+                setHasSeenOnboarding(true, window.localStorage);
+              }
+              bumpCompletion();
+            };
+
+            const instance = driver({
+              animate: true,
+              smoothScroll: true,
+              allowClose: true,
+              overlayColor: "rgba(3, 7, 16, 0.78)",
+              stagePadding: 10,
+              stageRadius: 22,
+              popoverOffset: 14,
+              popoverClass: "zenkai-spotlight-popover",
+              showProgress: true,
+              progressText: "{{current}} of {{total}}",
+              showButtons: ["previous", "next", "close"],
+              prevBtnText: "Back",
+              nextBtnText: "Next",
+              doneBtnText: "Finish",
+              steps,
+              onPopoverRender: (popover, { driver: drv }) => {
+                popover.wrapper.setAttribute("data-testid", "zenkai-spotlight-popover");
+                popover.wrapper.setAttribute("data-tour-screen", activeTourId);
+                if (!drv.isLastStep() && !popover.footer.querySelector(".zenkai-driver-skip")) {
+                  const skipBtn = document.createElement("button");
+                  skipBtn.type = "button";
+                  skipBtn.className = "zenkai-driver-skip";
+                  skipBtn.textContent = "Skip";
+                  skipBtn.setAttribute("data-testid", "zenkai-spotlight-skip");
+                  skipBtn.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    finalize();
+                    drv.destroy();
+                  });
+                  popover.footerButtons.prepend(skipBtn);
+                }
+              },
+              onDestroyStarted: () => {
                 finalize();
-                drv.destroy();
-              });
-              popover.footerButtons.prepend(skipBtn);
-            }
-          },
-          onDestroyStarted: () => {
-            finalize();
-            instance.destroy();
-          },
-        });
+                instance.destroy();
+              },
+            });
 
-        if (activeToken !== null) {
-          lastHandledTokenRef.current = activeToken;
-        }
-        setActiveTour(activeTourId);
-        driverRef.current = instance;
-        instance.drive();
+            if (activeToken !== null) {
+              lastHandledTokenRef.current = activeToken;
+            }
+            setActiveTour(activeTourId);
+            driverRef.current = instance;
+            instance.drive();
+          })
+          .catch((error) => {
+            if (!cancelled) {
+              console.warn("Could not load spotlight tour:", error);
+            }
+          });
       });
     };
 

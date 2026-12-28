@@ -6,7 +6,7 @@ import {
   shouldShowContextualTip,
   type ContextualTipId,
 } from "@/lib/onboardingLogic";
-import { useSpotlightTourStore } from "@/components/SpotlightTour";
+import { useSpotlightTourStore } from "@/lib/spotlightTourStore";
 
 interface ContextualTipProps {
   tipId: ContextualTipId;
@@ -57,7 +57,7 @@ export default function ContextualTip({ tipId, className = "" }: ContextualTipPr
   return (
     <div
       data-testid={`contextual-tip-${tipId}`}
-      className={`pointer-events-none fixed inset-x-3 bottom-[88px] z-50 flex justify-center md:bottom-6 md:justify-end md:right-6 md:left-auto ${className}`}
+      className={`pointer-events-none fixed inset-x-3 bottom-[164px] z-50 flex justify-center md:bottom-6 md:justify-end md:right-20 md:left-auto ${className}`}
     >
       <div
         role="status"

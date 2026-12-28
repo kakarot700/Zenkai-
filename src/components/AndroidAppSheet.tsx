@@ -67,7 +67,7 @@ const AndroidAppSheet: React.FC = () => {
         setLastChecked(true);
         if (announce) {
           if (isUpdateAvailable(current, latest)) {
-            push(`Zenkai v${latest.versionName} is available to install`, "success");
+            push(`Zenkai · v${latest.versionName} is available to install`, "success");
           } else {
             push(`Latest Android build is v${latest.versionName}`, "info");
           }

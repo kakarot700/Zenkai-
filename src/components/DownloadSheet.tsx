@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BsArrowClockwise, BsBoxArrowUpRight, BsCheck2, BsClipboard, BsDownload, BsX } from "react-icons/bs";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BsArrowClockwise, BsBoxArrowUpRight, BsCheck2, BsClipboard, BsDownload, BsPauseFill, BsX } from "react-icons/bs";
 import Sheet from "./Sheet";
+import { createAbortController } from "@/lib/browserCompat";
 import useToasts from "@/lib/toast";
 import {
   CROSS_ORIGIN_MESSAGE,
@@ -8,35 +9,56 @@ import {
   fileStem,
   hostLabel,
   canSaveDirectly,
-  objectUrl,
   saveBlobAsync,
   saveUrl,
   saveWithGesture,
 } from "@/lib/download";
-import { apiUrl, isCrossOriginApi } from "@/lib/apiOrigin";
-import { downloadUrlNative, isNativeDownloaderAvailable } from "@/lib/androidDownloader";
+import { isCrossOriginMediaRelay, mediaRelayApiUrl } from "@/lib/apiOrigin";
+import {
+  downloadUrlNative,
+  isNativeDownloaderAvailable,
+  isNativeEpisodeEngineAvailable,
+} from "@/lib/androidDownloader";
 import {
   canSaveEpisode,
   probeMedia,
-  saveEpisode,
   type EpisodeStage,
   type QualityOption,
 } from "@/lib/episodeDownload";
 import {
   hostNeedsRelay,
-  promoteHotBackup,
   raceDirectStreams,
   type DirectStreamResult,
 } from "@/lib/directStream";
+import {
+  getCachedMasterManifest,
+  variantsToDownloadQualities,
+} from "@/lib/hlsManifestCache";
+import { resolveStream } from "@/lib/megaplay";
 import usePlayerSettings, { type DownloadSpeedMode } from "@/lib/playerSettings";
-import { computeConcurrencyPlan, readDeviceProfile } from "@/lib/downloadSpeed";
+import { startEpisodeDownload } from "@/lib/downloadManager";
+import { useDownloadStore } from "@/lib/downloadStore";
+import {
+  promptSaveFileHandle,
+  supportsFileSystemAccess,
+  type FileSystemFileHandleLike,
+} from "@/lib/diskSink";
+import { prewarmRemuxWorker } from "@/lib/remux";
+import {
+  buildCheckpointId,
+  countBits,
+  loadCheckpoint,
+  type DownloadCheckpoint,
+} from "@/lib/downloadCheckpoint";
 import type { NetworkHint } from "@/lib/network";
 import { boundWindow, formatClock } from "@/lib/clip";
-import { formatBytes, progressText, rate, remaining } from "@/lib/progress";
+import { formatBytes, progressText } from "@/lib/progress";
 import { etaFor, hintLabel, hintMbps, readNetworkHint, suggestHeight } from "@/lib/network";
 import ClipPicker from "./ClipPicker";
+
+const P2PEpisodeDropPanel = lazy(() => import("./P2PEpisodeDropPanel"));
 import { pickSubtitleTrack, type SubtitleTrack } from "@/lib/subtitles";
-import { createTransport, describeAttempts, sourceFailureMessage } from "@/lib/transport";
+import { createTransport } from "@/lib/transport";
 import { STREAM_SERVERS, type StreamLang } from "@/server/stream";
 
 interface DownloadSheetProps {
@@ -50,6 +72,10 @@ interface DownloadSheetProps {
   activeId?: string | null;
   /** already-resolved direct stream from the active player for 0ms instant probe */
   activeStream?: DirectStreamResult | null;
+  /** watch route path so the floating mini-bar can reopen this episode's sheet */
+  routePath?: string | null;
+  /** show poster URL for Offline Vault indexing */
+  poster?: string | null;
   /** close the sheet and return the viewer to episode navigation */
   onChangeEpisode?: () => void;
 }
@@ -62,17 +88,11 @@ interface Row {
   saveable: boolean;
 }
 
-interface ReadyFile {
-  name: string;
-  blob: Blob;
-  url: string;
-  primary: boolean;
-}
-
 const STAGE_LABEL: Record<EpisodeStage, string> = {
   resolving: "Connecting to stream…",
   preparing: "Preparing quality…",
   downloading: "Downloading",
+  paused: "Waiting for connection…",
   saving: "Finalizing MP4…",
 };
 
@@ -81,7 +101,6 @@ const SPEED_MODE_LABEL: Record<DownloadSpeedMode, string> = {
   balanced: "Balanced · Adaptive parallel",
   saver: "Data Saver · Light parallel",
 };
-const MAX_DOWNLOAD_SOURCE_ATTEMPTS = 4;
 
 /**
  * Direct episode & clip downloader powered by Otaku's own multi-server HLS
@@ -97,30 +116,32 @@ export default function DownloadSheet({
   lang,
   activeId,
   activeStream,
+  routePath,
+  poster,
   onChangeEpisode,
 }: DownloadSheetProps) {
   const push = useToasts((s) => s.push);
   const downloadPrefs = usePlayerSettings((s) => s.downloads);
   const setDownloadPrefs = usePlayerSettings((s) => s.setDownloads);
+  const job = useDownloadStore((s) => s.active);
+  const ready = useDownloadStore((s) => s.ready);
+  const errorState = useDownloadStore((s) => s.error);
+  const savingNative = useDownloadStore((s) => s.savingNative);
+  const setSheetOpen = useDownloadStore((s) => s.setSheetOpen);
+  const cancelJob = useDownloadStore((s) => s.cancelJob);
+  const triggerPause = useDownloadStore((s) => s.triggerPause);
+  const triggerResume = useDownloadStore((s) => s.triggerResume);
+  const clearReady = useDownloadStore((s) => s.clearReady);
+  const clearError = useDownloadStore((s) => s.clearError);
+  const setSavingNative = useDownloadStore((s) => s.setSavingNative);
+
+  const error = errorState?.message ?? null;
+  const diagnostics = errorState?.diagnostics ?? [];
+  const savingFile = savingNative?.fileName ?? null;
+  const savingPercent = savingNative?.percent ?? null;
+
   const [copied, setCopied] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ id: string; percent: number | null } | null>(null);
-  const [job, setJob] = useState<{
-    stage: EpisodeStage;
-    percent: number | null;
-    done?: number;
-    total?: number;
-    bytes?: number;
-    speed?: number | null;
-    eta?: number | null;
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [diagnostics, setDiagnostics] = useState<string[]>([]);
-  const [ready, setReady] = useState<{
-    files: ReadyFile[];
-    bytes: number;
-    container: string;
-    height: number | null;
-  } | null>(null);
   const [audio, setAudio] = useState<StreamLang>(lang);
   const [tracks, setTracks] = useState<SubtitleTrack[]>([]);
   const [subtitleUrl, setSubtitleUrl] = useState<string>("none");
@@ -136,19 +157,52 @@ export default function DownloadSheet({
   const [native, setNative] = useState<boolean | null>(null);
   const [quality, setQuality] = useState<number | null>(null);
   const [hint, setHint] = useState<NetworkHint>({});
-  const [savingFile, setSavingFile] = useState<string | null>(null);
-  const [savingPercent, setSavingPercent] = useState<number | null>(null);
+  const [resumableCheckpoint, setResumableCheckpoint] = useState<DownloadCheckpoint | null>(null);
+  const [showP2pDrop, setShowP2pDrop] = useState(false);
   const pickedRef = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
   const lastSaveRef = useRef(0);
-  const lastProgressPaintRef = useRef(0);
 
-  const clearReady = useCallback(() => {
-    setReady((current) => {
-      current?.files.forEach((file) => URL.revokeObjectURL(file.url));
-      return null;
+  /* Inform the global store when the sheet is open so the floating mini-bar hides while open. */
+  useEffect(() => {
+    setSheetOpen(open);
+    return () => setSheetOpen(false);
+  }, [open, setSheetOpen]);
+
+  /* Lazily pre-warm the remux Web Worker & mux.js chunk as soon as DownloadSheet opens
+     so clicking Download dispatches segment 0 in < 200 ms without touching initial bundle size.
+     Skipped on Android when the 100% native engine handles downloads & remuxing natively. */
+  useEffect(() => {
+    if (!open || isNativeEpisodeEngineAvailable()) return;
+    void prewarmRemuxWorker();
+  }, [open]);
+
+  /* Check for an existing interrupted download checkpoint for this episode. */
+  useEffect(() => {
+    if (!open) {
+      setResumableCheckpoint(null);
+      return;
+    }
+    let alive = true;
+    const cpId = buildCheckpointId({
+      malId: ids.malId,
+      aniListId: ids.aniListId,
+      ep,
+      lang: audio,
+      quality: quality ?? autoHeight,
+      range: clip ? boundWindow(clipStart, clipEnd, duration) : null,
     });
-  }, []);
+    void loadCheckpoint(cpId).then((cp) => {
+      if (!alive) return;
+      if (cp && cp.totalUnits > 0 && countBits(cp.completedBitmap, cp.totalUnits) > 0) {
+        setResumableCheckpoint(cp);
+      } else {
+        setResumableCheckpoint(null);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [open, ids.malId, ids.aniListId, ep, audio, quality, autoHeight, clip, clipStart, clipEnd, duration]);
 
   const rows = useMemo<Row[]>(() => {
     const list: Row[] = [];
@@ -184,14 +238,11 @@ export default function DownloadSheet({
   const embed = useMemo(() => embedFor(audio), [embedFor, audio]);
   const canDownload = Boolean(embed || resolvedStream || (activeStream && audio === lang) || hasIds);
 
-  /* Reset per opening */
+  /* Reset transient sheet UI per opening without touching active/ready global downloads */
   useEffect(() => {
     if (!open) return;
     setCopied(null);
     setProgress(null);
-    setJob(null);
-    setError(null);
-    setDiagnostics([]);
     setAudio(lang);
     setClip(false);
     setClipStart(0);
@@ -206,12 +257,10 @@ export default function DownloadSheet({
     pickedRef.current = false;
     setHint(readNetworkHint());
     setSubtitleUrl("none");
-    clearReady();
-    return () => {
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, [open, lang, ep, clearReady]);
+    if (!useDownloadStore.getState().active) {
+      clearError();
+    }
+  }, [open, lang, ep, clearError]);
 
   /* Instant stream probe: reuse the active player's direct stream when
      matching language, otherwise resolve via fast server-side race. */
@@ -221,12 +270,81 @@ export default function DownloadSheet({
       setProbing(false);
       return;
     }
-    const controller = new AbortController();
+    const controller = createAbortController();
     let alive = true;
-    setProbing(true);
-    setQualities([]);
-    setAutoUrl(null);
-    setResolvedStream(null);
+
+    const applyQualitySelection = (
+      nextQualities: QualityOption[],
+      nextAutoUrl: string | null,
+      nextAutoHeight: number | null
+    ) => {
+      setQualities(nextQualities);
+      setAutoUrl(nextAutoUrl);
+      setAutoHeight(nextAutoHeight);
+      if (!pickedRef.current && nextQualities.length > 0) {
+        const availableHeights = nextQualities.map((option) => option.height);
+        if (
+          downloadPrefs.defaultQuality !== "auto" &&
+          availableHeights.includes(downloadPrefs.defaultQuality)
+        ) {
+          setQuality(downloadPrefs.defaultQuality);
+        } else {
+          setQuality(suggestHeight(readNetworkHint(), availableHeights));
+        }
+      }
+    };
+
+    // 0ms synchronous cache hit when opening DownloadSheet for the actively playing stream!
+    const syncStream = activeStream && audio === lang ? activeStream : null;
+    const syncCachedMaster = syncStream ? getCachedMasterManifest(syncStream.playlist) : null;
+    const syncVariants = syncCachedMaster?.variants?.length
+      ? syncCachedMaster.variants
+      : syncStream?.variants?.length
+        ? syncStream.variants
+        : null;
+    const hasSyncQualities = Boolean(syncStream && syncVariants?.length);
+    const hasSyncDuration = Boolean(syncCachedMaster?.duration && syncCachedMaster.duration > 1);
+    if (syncStream) {
+      setResolvedStream(syncStream);
+      const syncTracks = syncStream.tracks ?? [];
+      setTracks(syncTracks);
+      const preferredSub = pickSubtitleTrack(syncTracks, audio);
+      setSubtitleUrl(
+        downloadPrefs.includeSubtitles && audio === "sub" && preferredSub ? preferredSub.url : "none"
+      );
+    }
+    if (syncStream && syncVariants?.length) {
+      const syncQualities = variantsToDownloadQualities(syncVariants);
+      const preferred =
+        syncQualities.find((q) => (q.height ?? 0) <= 1080) ?? syncQualities[syncQualities.length - 1] ?? null;
+      applyQualitySelection(syncQualities, preferred?.url ?? null, preferred?.height ?? null);
+      if (hasSyncDuration && syncCachedMaster?.duration) {
+        const seconds = Math.round(syncCachedMaster.duration);
+        setDuration(seconds);
+        setClipEnd((current) => boundWindow(0, current, seconds).end);
+      }
+      setProbing(false);
+    } else if (syncStream && syncStream.playlist) {
+      // Even before multi-rendition variants arrive, seed the active playlist URL
+      // so clicking Download never stalls on "Preparing quality…".
+      setAutoUrl(syncStream.playlist);
+      setProbing(true);
+      setQualities([]);
+    } else {
+      setProbing(true);
+      setQualities([]);
+      setAutoUrl(null);
+      setResolvedStream(null);
+    }
+
+    // If we already have both qualities and duration synchronously from the active
+    // player, skip redundant network probing altogether (0ms ready).
+    if (hasSyncQualities && hasSyncDuration) {
+      return () => {
+        alive = false;
+        controller.abort();
+      };
+    }
 
     const transport = createTransport({
       signal: controller.signal,
@@ -235,8 +353,8 @@ export default function DownloadSheet({
 
     (async () => {
       let stream: DirectStreamResult | null = null;
-      if (activeStream && audio === lang) {
-        stream = activeStream;
+      if (syncStream) {
+        stream = syncStream;
       } else {
         const outcome = await raceDirectStreams({
           ids,
@@ -247,6 +365,30 @@ export default function DownloadSheet({
           timeoutMs: 7_000,
         });
         stream = outcome.winner;
+      }
+
+      if (!stream && embed?.url && !controller.signal?.aborted) {
+        try {
+          const started = Date.now();
+          const direct = await resolveStream(embed.url, {
+            fetchImpl: transport.fetch,
+            signal: controller.signal,
+          });
+          if (direct?.playlist) {
+            stream = {
+              sourceId: embed.id,
+              label: embed.id,
+              method: "page",
+              playlist: direct.playlist,
+              tracks: direct.tracks,
+              intro: direct.intro ?? null,
+              outro: direct.outro ?? null,
+              resolvedMs: Date.now() - started,
+            };
+          }
+        } catch {
+          // Leave stream null if direct client-side resolution also fails
+        }
       }
 
       if (!alive) return;
@@ -268,23 +410,14 @@ export default function DownloadSheet({
         fetchImpl: transport.fetch,
         signal: controller.signal,
         maxHeight: 1080,
+        onQualities: (earlyQualities, earlyAutoUrl, earlyAutoHeight) => {
+          if (!alive) return;
+          applyQualitySelection(earlyQualities, earlyAutoUrl, earlyAutoHeight);
+          setProbing(false);
+        },
       });
       if (!alive) return;
-      setQualities(probe.qualities);
-      setAutoUrl(probe.autoUrl);
-      setAutoHeight(probe.autoHeight);
-
-      if (!pickedRef.current) {
-        const availableHeights = probe.qualities.map((option) => option.height);
-        if (
-          downloadPrefs.defaultQuality !== "auto" &&
-          availableHeights.includes(downloadPrefs.defaultQuality)
-        ) {
-          setQuality(downloadPrefs.defaultQuality);
-        } else {
-          setQuality(suggestHeight(readNetworkHint(), availableHeights));
-        }
-      }
+      applyQualitySelection(probe.qualities, probe.autoUrl, probe.autoHeight);
       const seconds = probe.duration ? Math.round(probe.duration) : 0;
       if (seconds > 1) {
         setDuration(seconds);
@@ -311,6 +444,7 @@ export default function DownloadSheet({
     lang,
     activeId,
     activeStream,
+    embed,
     downloadPrefs.defaultQuality,
     downloadPrefs.includeSubtitles,
   ]);
@@ -343,10 +477,10 @@ export default function DownloadSheet({
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    const controller = new AbortController();
-    fetch(apiUrl("/api/episode?probe=1"), {
+    const controller = createAbortController();
+    fetch(mediaRelayApiUrl("/api/episode?probe=1"), {
       signal: controller.signal,
-      credentials: isCrossOriginApi() ? "omit" : "same-origin",
+      credentials: isCrossOriginMediaRelay() ? "omit" : "same-origin",
     })
       .then(async (response) => {
         const type = response.headers.get("content-type") ?? "";
@@ -392,7 +526,7 @@ export default function DownloadSheet({
       params.set("to", String(range.end));
     }
     if (subtitleUrl !== "none") params.set("sub", subtitleUrl);
-    return apiUrl(`/api/episode?${params.toString()}`);
+    return mediaRelayApiUrl(`/api/episode?${params.toString()}`);
   }, [mediaUrl, title, ep, audio, range, subtitleUrl]);
 
   const nativeSubtitleHref = useMemo(() => {
@@ -402,234 +536,40 @@ export default function DownloadSheet({
 
   const saveableCount = rows.filter((row) => row.saveable).length;
 
-  const cancelJob = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setJob(null);
-  }, []);
-
   const start = useCallback(async () => {
     if (!canDownload || job || (clip && !range)) return;
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setError(null);
-    setDiagnostics([]);
-    clearReady();
-    setJob({ stage: "resolving", percent: null });
-
-    const transport = createTransport({
-      signal: controller.signal,
-      preferProxy: (url) => hostNeedsRelay(url) || /\/stream\/getSources/i.test(url),
-    });
-    const clock = { at: 0 };
-    const plan = computeConcurrencyPlan(
-      downloadPrefs.speedMode,
-      readNetworkHint(),
-      readDeviceProfile()
-    );
-
-    try {
-      let stream = resolvedStream ?? (audio === lang ? activeStream ?? null : null);
-      let attemptMediaUrl = resolvedStream ? mediaUrl : null;
-      if (!stream) {
-        const outcome = await raceDirectStreams({
-          ids,
-          ep,
-          lang: audio,
-          preferredId: activeId,
-          signal: controller.signal,
-          timeoutMs: 8_000,
-        });
-        stream = outcome.winner;
-      }
-      if (controller.signal.aborted) return;
-
-      const runDownload = (opts: { mediaUrl: string | null; directPlaylist: string | null }) =>
-        saveEpisode({
-          embedUrl: embed?.url ?? "",
-          basename: fileStem(title, { ep, lang: audio }),
-          fetchImpl: transport.fetch,
-          signal: controller.signal,
-          maxHeight: 1080,
-          height: quality ?? autoHeight,
-          mediaUrl: opts.mediaUrl,
-          directPlaylist: opts.directPlaylist,
-          concurrency: plan.start,
-          minConcurrency: plan.min,
-          maxConcurrency: plan.max,
-          adaptive: true,
-          onlyMp4: true,
-          hedgeStragglers: plan.hedge,
-          range,
-          subtitleUrl: subtitleUrl === "none" ? null : subtitleUrl,
-          onProgress: (percent, stage, info) => {
-            const now = Date.now();
-            // Throttle UI state updates during high-speed segment bursts so
-            // Android WebView spends CPU on fetching & remuxing, not re-rendering.
-            if (
-              stage === "downloading" &&
-              percent !== 100 &&
-              now - lastProgressPaintRef.current < 150
-            ) {
-              return;
-            }
-            lastProgressPaintRef.current = now;
-            let speed: number | null = null;
-            let eta: number | null = null;
-            if (stage === "downloading" && info) {
-              if (!clock.at) clock.at = now;
-              const elapsed = (now - clock.at) / 1000;
-              speed = rate(info.bytes, elapsed);
-              eta = speed === null ? null : remaining(percent, elapsed);
-            }
-            setJob({
-              stage,
-              percent,
-              done: info?.done,
-              total: info?.total,
-              bytes: info?.bytes,
-              speed,
-              eta,
-            });
-          },
-        });
-
-      const failedIds = new Set<string>();
-      const failedUrls = new Set<string>();
-      const usableBackup = (current: DirectStreamResult | null) => {
-        let next = current && promoteHotBackup(current, [...failedIds]);
-        while (next && failedUrls.has(next.playlist)) {
-          failedIds.add(next.sourceId);
-          next = promoteHotBackup(next, [...failedIds]);
-        }
-        return next;
-      };
-
-      let result;
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          result = await runDownload({
-            mediaUrl: attemptMediaUrl,
-            directPlaylist: attemptMediaUrl ? null : stream?.playlist ?? null,
-          });
-          break;
-        } catch (problem) {
-          if (controller.signal.aborted || attempt >= MAX_DOWNLOAD_SOURCE_ATTEMPTS) throw problem;
-          if (attemptMediaUrl) failedUrls.add(attemptMediaUrl);
-          if (stream) {
-            failedIds.add(stream.sourceId);
-            failedUrls.add(stream.playlist);
-          } else if (embed) {
-            failedIds.add(embed.id);
-          }
-
-          let next = usableBackup(stream);
-          for (let scan = 0; !next && !controller.signal.aborted && scan < MAX_DOWNLOAD_SOURCE_ATTEMPTS; scan += 1) {
-            const outcome = await raceDirectStreams({
-              ids,
-              ep,
-              lang: audio,
-              excludeIds: [...failedIds],
-              bypassCache: true,
-              signal: controller.signal,
-              timeoutMs: 7_000,
-            }).catch(() => null);
-            const winner = outcome?.winner;
-            if (!winner || failedIds.has(winner.sourceId)) break;
-            if (!failedUrls.has(winner.playlist)) {
-              next = winner;
-            } else {
-              failedIds.add(winner.sourceId);
-              next = usableBackup(winner);
-            }
-          }
-
-          if (!next || controller.signal.aborted) throw problem;
-          stream = next;
-          attemptMediaUrl = null;
-          clock.at = 0;
-          lastProgressPaintRef.current = 0;
-          setJob({ stage: "resolving", percent: null });
-          if (attempt === 1) push("Trying another download source", "info", {
-            detail: "The first source could not provide this episode. Playback will stay on your current server.",
-          });
-        }
-      }
-      if (controller.signal.aborted) return;
-
-      const builtFiles: ReadyFile[] = result.files.map((file, index) => ({
-        ...file,
-        url: objectUrl(file.blob),
-        primary: index === 0,
-      }));
-
-      setReady({
-        files: builtFiles,
-        bytes: result.files[0].blob.size,
-        container: result.container,
-        height: result.height,
-      });
-
-      if (isNativeDownloaderAvailable()) {
-        // Inside the Capacitor Android APK, `<a href="blob:...">` is silently
-        // ignored by WebView. Stream each assembled file directly to Android's
-        // public Downloads folder via our native ZenkaiDownloader plugin.
-        try {
-          for (const file of builtFiles) {
-            setSavingFile(file.name);
-            setSavingPercent(0);
-            await saveBlobAsync(file.blob, file.name, (pct) => setSavingPercent(pct));
-          }
-          push("Saved to Downloads", "success", {
-            detail: `${formatBytes(result.bytes)} · MP4${result.height ? ` · ${result.height}p` : ""}`,
-          });
-        } catch (saveErr) {
-          push("MP4 ready — tap Save MP4 below", "info", {
-            detail: saveErr instanceof Error ? saveErr.message : "Tap Save MP4 to store in Downloads.",
-          });
-        } finally {
-          setSavingFile(null);
-          setSavingPercent(null);
-        }
-      } else {
-        // Trigger automatic browser save of the primary MP4 file. Do NOT set
-        // lastSaveRef here so users can immediately tap "Save MP4 to Device" if
-        // mobile Chrome or an iframe ignores the async click.
-        try {
-          const primary = builtFiles[0];
-          if (primary && typeof document !== "undefined") {
-            const anchor = document.createElement("a");
-            anchor.href = primary.url;
-            anchor.download = primary.name;
-            anchor.style.display = "none";
-            document.body.appendChild(anchor);
-            anchor.click();
-            anchor.remove();
-          }
-        } catch {
-          /* user can tap Save MP4 button below */
-        }
-
-        push("MP4 ready", "success", {
-          detail: `${formatBytes(result.bytes)} · MP4${result.height ? ` · ${result.height}p` : ""}`,
-        });
-      }
-    } catch (problem) {
-      if (controller.signal.aborted) return;
-      setError(
-        sourceFailureMessage(transport.log) ??
-          (problem instanceof Error && problem.message ? problem.message : CROSS_ORIGIN_MESSAGE)
-      );
-      setDiagnostics([
-        `origin: ${typeof location === "undefined" ? "unknown" : location.origin}`,
-        ...describeAttempts(transport.log),
-      ]);
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setJob(null);
-      }
+    let fsaHandle: FileSystemFileHandleLike | null = null;
+    const isWebDriver =
+      typeof navigator !== "undefined" &&
+      Boolean((navigator as Navigator & { webdriver?: boolean }).webdriver);
+    if (!isNativeDownloaderAvailable() && !isWebDriver && supportsFileSystemAccess()) {
+      const stem = fileStem(title, { ep, lang: audio });
+      const suggested = `${stem}${range ? " - clip" : ""}.mp4`;
+      const picked = await promptSaveFileHandle(suggested, "video/mp4");
+      if (picked.status === "cancelled") return;
+      if (picked.status === "ok") fsaHandle = picked.handle;
     }
+    await startEpisodeDownload({
+      title,
+      ids,
+      ep,
+      audio,
+      lang,
+      activeId,
+      activeStream,
+      resolvedStream,
+      embed,
+      mediaUrl,
+      quality,
+      autoHeight,
+      range,
+      subtitleUrl: subtitleUrl === "none" ? null : subtitleUrl,
+      speedMode: downloadPrefs.speedMode,
+      routePath: routePath ?? null,
+      poster: poster ?? null,
+      fsaHandle,
+      checkpoint: resumableCheckpoint,
+    });
   }, [
     canDownload,
     embed,
@@ -649,8 +589,9 @@ export default function DownloadSheet({
     mediaUrl,
     activeStream,
     downloadPrefs.speedMode,
-    push,
-    clearReady,
+    routePath,
+    poster,
+    resumableCheckpoint,
   ]);
 
   const copy = async (row: Row) => {
@@ -751,9 +692,10 @@ export default function DownloadSheet({
                         if (isNativeDownloaderAvailable()) {
                           event.preventDefault();
                           if (savingFile) return;
-                          setSavingFile(file.name);
-                          setSavingPercent(0);
-                          void saveBlobAsync(file.blob, file.name, (pct) => setSavingPercent(pct))
+                          setSavingNative({ fileName: file.name, percent: 0 });
+                          void saveBlobAsync(file.blob, file.name, (pct) =>
+                            setSavingNative({ fileName: file.name, percent: pct })
+                          )
                             .then(() =>
                               push("Saved to Downloads", "success", { detail: file.name })
                             )
@@ -763,8 +705,7 @@ export default function DownloadSheet({
                               })
                             )
                             .finally(() => {
-                              setSavingFile(null);
-                              setSavingPercent(null);
+                              setSavingNative(null);
                             });
                           return;
                         }
@@ -897,6 +838,16 @@ export default function DownloadSheet({
             </div>
           </div>
 
+          {qualities.length === 1 && (
+            <div className="mt-2.5 flex items-center justify-between rounded-full bg-white/[0.06] px-3 py-1.5 text-[11.5px]">
+              <span className="font-semibold text-[var(--ink-soft)]">Quality</span>
+              <span className="font-semibold text-[var(--ink)]" data-testid="download-single-quality">
+                {qualities[0].label}
+                {estimateBytes && duration ? ` · ~${formatBytes(estimateBytes)}` : ""}
+              </span>
+            </div>
+          )}
+
           {qualities.length > 1 && (
             <label className="mt-2.5 block text-[11.5px] font-semibold text-[var(--ink-soft)]">
               Quality
@@ -968,6 +919,21 @@ export default function DownloadSheet({
             />
           )}
 
+          {resumableCheckpoint && !job && (
+            <p
+              data-testid="download-checkpoint-badge"
+              className="mt-2.5 text-[11px] font-medium text-[var(--accent)]"
+            >
+              Resumable checkpoint ·{" "}
+              {Math.round(
+                (countBits(resumableCheckpoint.completedBitmap, resumableCheckpoint.totalUnits) /
+                  resumableCheckpoint.totalUnits) *
+                  100
+              )}
+              % already saved ({formatBytes(resumableCheckpoint.bytesWritten)})
+            </p>
+          )}
+
           {/* Primary Turbo Download button: live progress, MB/s, ETA, works in
               web, iframes, and Android WebView, and auto-saves on completion. */}
           <div className="mt-3 flex items-center gap-2">
@@ -984,6 +950,28 @@ export default function DownloadSheet({
                   ? `Download MP4 clip · ${formatClock(range.start)}–${formatClock(range.end)}`
                   : "Download MP4"}
             </button>
+            {job && job.canPause && job.stage === "downloading" && (
+              <button
+                type="button"
+                onClick={triggerPause}
+                aria-label="Pause download"
+                className="press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-3.5 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/15"
+              >
+                <BsPauseFill size={14} />
+                Pause
+              </button>
+            )}
+            {job && job.stage === "paused" && (
+              <button
+                type="button"
+                onClick={triggerResume}
+                aria-label="Resume download"
+                className="press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-amber-300/20 px-3.5 text-[12px] font-semibold text-amber-100 transition hover:bg-amber-300/30"
+              >
+                <BsArrowClockwise size={13} />
+                Resume
+              </button>
+            )}
             {job && (
               <button
                 type="button"
@@ -1079,8 +1067,8 @@ export default function DownloadSheet({
                 aria-valuenow={percent ?? undefined}
               >
                 <div
-                  className="h-full rounded-full bg-[var(--success)] transition-[width] duration-300"
-                  style={{ width: `${percent ?? 4}%` }}
+                  className="h-full w-full origin-left rounded-full bg-[var(--success)] transition-transform duration-300"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, (percent ?? 4) / 100))})` }}
                 />
               </div>
               <p className="mt-1 text-[10.5px] tabular-nums text-[var(--ink-faint)]">
@@ -1135,6 +1123,34 @@ export default function DownloadSheet({
             Subtitles save alongside as a matching .vtt file. Clips align to clean keyframe
             boundaries so video and audio stay in sync.
           </p>
+
+          <div className="mt-3">
+            <button
+              type="button"
+              data-testid="toggle-p2p-drop-btn"
+              onClick={() => setShowP2pDrop((v) => !v)}
+              className="press w-full rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2 text-[11.5px] font-semibold text-white/90 transition hover:bg-white/[0.12]"
+            >
+              {showP2pDrop ? "Hide Nearby P2P Episode Drop" : "Share / Receive via Nearby P2P Drop"}
+            </button>
+            {showP2pDrop && (
+              <Suspense
+                fallback={
+                  <div className="mt-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] text-white/60">
+                    Loading Local P2P Drop…
+                  </div>
+                }
+              >
+                <P2PEpisodeDropPanel
+                  title={title}
+                  ep={ep}
+                  lang={audio}
+                  readyFileUrl={ready?.ep === ep ? ready.files[0]?.url ?? null : null}
+                  readyFileName={ready?.ep === ep ? ready.files[0]?.name ?? null : null}
+                />
+              </Suspense>
+            )}
+          </div>
         </div>
 
         <div className="my-3 h-px bg-white/[0.08]" />

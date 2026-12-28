@@ -52,7 +52,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["tests/**/*.{ts,tsx}", "scripts/**/*.mjs", "*.config.ts"],
+    files: ["tests/**/*.{ts,tsx}", "scripts/**/*.{mjs,ts}", "*.config.ts"],
     languageOptions: { globals: { ...globals.node } },
     rules: {
       // Tests stand in for the network, so they build fake shapes constantly.

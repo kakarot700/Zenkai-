@@ -20,13 +20,18 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { corsFor, handleCorsPreflight, RELAY_ORIGINS } from "../src/server/guard.js";
+import {
+  corsFor,
+  DEFAULT_RELAY_RATE_LIMIT,
+  handleCorsPreflight,
+  RELAY_ORIGINS,
+} from "../src/server/guard.js";
 
 /** The relay budget, reported without its raw value. */
-const LIMIT = Number(process.env.RELAY_RATE_LIMIT ?? 240);
+const LIMIT = Number(process.env.RELAY_RATE_LIMIT ?? DEFAULT_RELAY_RATE_LIMIT);
 
 /** Uploads a function is allowed to write; mirrors the cap in `episode.ts`. */
-const MAX_BYTES_LABEL = "320 MB";
+const MAX_BYTES_LABEL = "200 MB";
 
 interface HealthBody {
   ok: boolean;

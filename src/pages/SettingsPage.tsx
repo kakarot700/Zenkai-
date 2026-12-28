@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   BsArrowCounterclockwise,
@@ -25,9 +25,10 @@ import {
 } from "react-icons/bs";
 import PageShell from "@/components/PageShell";
 import BrandIntro from "@/components/BrandIntro";
-import { useSpotlightTourStore } from "@/components/SpotlightTour";
+import { useSpotlightTourStore } from "@/lib/spotlightTourStore";
 import { resetAllOnboardingFlags } from "@/lib/onboardingLogic";
 import { Card, GhostPill, IconBadge, LightSegmented } from "@/components/ui";
+import { useResolvedGraphicsState } from "@/hooks/useGraphicsState";
 import useGlassPreferences, {
   WALLPAPER_OPTIONS,
   isGlassWallpaper,
@@ -56,6 +57,8 @@ import usePlayerSettings, {
   SUBTITLE_COLORS,
   SUBTITLE_PRESETS,
   clearAllResumeTimes,
+  isGlassSubtitlePreset,
+  isSubtitleGlassBox,
   subtitleBoxStyle,
   type DownloadSpeedMode,
   type QualityCap,
@@ -87,6 +90,8 @@ import {
   type InstalledAndroidVersion,
 } from "@/lib/androidUpdater";
 import useToasts from "@/lib/toast";
+
+const SyncImportPanel = lazy(() => import("@/components/SyncImportPanel"));
 
 const SAMPLE_LINES = [
   "Even if the sky falls tonight,",
@@ -150,6 +155,7 @@ export default function SettingsPage() {
   const inAndroidApp =
     typeof window !== "undefined" &&
     isCapacitorAndroid(window as unknown as RuntimeWindowLike);
+  const graphics = useResolvedGraphicsState();
 
   useEffect(() => {
     void refreshNotificationPermission().then((p) => setNotifPerm(p));
@@ -277,6 +283,7 @@ export default function SettingsPage() {
   }, [location.hash]);
 
   const previewStyle = subtitleBoxStyle(subtitles, true);
+  const previewIsGlass = isSubtitleGlassBox(subtitles);
   const previewPosClass =
     subtitles.position === "high"
       ? "top-4"
@@ -297,8 +304,10 @@ export default function SettingsPage() {
     try {
       await saveBlobAsync(blob, "zenkai-settings.json");
       push("Settings exported", "success", { detail: "Saved as zenkai-settings.json" });
-    } catch {
-      push("Couldn't export settings", "error");
+    } catch (error) {
+      push("Couldn't export settings", "error", {
+        detail: error instanceof Error && error.message.trim() ? error.message.trim() : undefined,
+      });
     }
   };
 
@@ -423,7 +432,7 @@ export default function SettingsPage() {
                 <span
                   data-testid="subtitle-preview-text"
                   style={previewStyle}
-                  className="max-w-[92%] whitespace-pre-line"
+                  className={`max-w-[92%] whitespace-pre-line${previewIsGlass || isGlassSubtitlePreset(subtitles) ? " liquid-subtitle-glass subtitle-box--glass" : ""}`}
                 >
                   {SAMPLE_LINES.join("\n")}
                 </span>
@@ -615,30 +624,54 @@ export default function SettingsPage() {
               <SettingField
                 label="Timing sync offset"
                 valueLabel={`${subtitles.offset >= 0 ? "+" : ""}${subtitles.offset.toFixed(2)}s`}
-                hint="Shift subtitles earlier or later if a track drifts"
+                hint="Default shift (±30s in 50ms steps); in-player tweaks stay per-episode"
               >
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Shift default subtitle offset earlier by 50ms"
+                    onClick={() => setSubtitles({ offset: Math.max(-30, Math.round((subtitles.offset - 0.05) * 20) / 20) })}
+                    className="press rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-white/20"
+                  >
+                    −0.05s
+                  </button>
                   <input
                     type="range"
-                    min={-5}
-                    max={5}
-                    step={0.25}
+                    min={-30}
+                    max={30}
+                    step={0.05}
                     value={subtitles.offset}
                     aria-label="Subtitle timing offset"
                     onChange={(e) => setSubtitles({ offset: Number(e.target.value) })}
-                    className="glass-settings__range flex-1"
+                    className="glass-settings__range min-w-[120px] flex-1"
                   />
-                  {subtitles.offset !== 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSubtitles({ offset: 0 })}
-                      className="press rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-white/20"
-                    >
-                      0s
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    aria-label="Shift default subtitle offset later by 50ms"
+                    onClick={() => setSubtitles({ offset: Math.min(30, Math.round((subtitles.offset + 0.05) * 20) / 20) })}
+                    className="press rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-white/20"
+                  >
+                    +0.05s
+                  </button>
+                  <button
+                    type="button"
+                    disabled={subtitles.offset === 0}
+                    onClick={() => setSubtitles({ offset: 0 })}
+                    className="press rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:bg-white/20 disabled:opacity-40"
+                  >
+                    Reset
+                  </button>
                 </div>
               </SettingField>
+            </div>
+
+            <div className="mt-4 divide-y divide-white/[0.07] border-t border-white/[0.07] pt-1">
+              <SwitchRow
+                label="Adaptive Subtitle Contrast"
+                hint="Subtly boost subtitle shadow legibility over very bright scenes without moving dialogue or altering your backdrop"
+                checked={subtitles.adaptiveContrast}
+                onChange={(adaptiveContrast) => setSubtitles({ adaptiveContrast })}
+              />
             </div>
           </Card>
         </section>
@@ -761,6 +794,12 @@ export default function SettingsPage() {
                 hint="Jump past the ending credits automatically"
                 checked={playback.autoSkipOutro}
                 onChange={(autoSkipOutro) => setPlayback({ autoSkipOutro })}
+              />
+              <SwitchRow
+                label="Auto-skip Recap"
+                hint="Jump past episode recap segments automatically"
+                checked={playback.autoSkipRecap}
+                onChange={(autoSkipRecap) => setPlayback({ autoSkipRecap })}
               />
               <SwitchRow
                 label="Prefetch next episode"
@@ -1062,7 +1101,7 @@ export default function SettingsPage() {
                               src={item.url}
                               alt={item.label}
                               className="h-full w-full object-cover transition group-hover:scale-[1.04]"
-                            />
+                              decoding="async" />
                             <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2 pb-1.5 pt-4 text-[10.5px] font-semibold text-white">
                               {item.label}
                             </span>
@@ -1160,20 +1199,34 @@ export default function SettingsPage() {
             <div className="mt-4 divide-y divide-white/[0.07] border-t border-white/[0.07] pt-1">
               <SwitchRow
                 label="Optical edge refraction"
-                hint="Subtle glass lens refraction along floating panels and navigation"
-                checked={optics && !performance.liteGlass}
+                hint={
+                  graphics.solidAccessibility
+                    ? "Overridden by system accessibility preferences"
+                    : graphics.liteActive
+                      ? "Inactive while Lite mode is active"
+                      : graphics.tier === "balanced"
+                        ? "Inactive in Balanced tier (CSS layered glass)"
+                        : "Live glass lens refraction on desktop floating navigation chrome"
+                }
+                checked={graphics.opticsActive}
                 onChange={(val) => {
-                  if (val && performance.liteGlass) setPerformance({ liteGlass: false });
+                  if (val && graphics.tier !== "full") {
+                    setPerformance({ graphicsTier: "full", liteGlass: false });
+                  }
                   setOptics(val);
                 }}
               />
               <SwitchRow
                 label="Ambient Cinema Glow"
                 hint="Softly bathes the area around the player in the anime's atmosphere on desktop"
-                checked={performance.ambientGlow && !performance.liteGlass}
+                checked={performance.ambientGlow && !graphics.liteActive}
                 onChange={(ambientGlow) => {
-                  if (ambientGlow && performance.liteGlass) {
-                    setPerformance({ ambientGlow: true, liteGlass: false });
+                  if (ambientGlow && graphics.liteActive) {
+                    setPerformance({
+                      ambientGlow: true,
+                      liteGlass: false,
+                      graphicsTier: graphics.detectedTier === "lite" ? "balanced" : "auto",
+                    });
                   } else {
                     setPerformance({ ambientGlow });
                   }
@@ -1181,9 +1234,18 @@ export default function SettingsPage() {
               />
               <SwitchRow
                 label="Ultra-Fast Performance Mode (Lite Glass)"
-                hint="Reduces backdrop blur overhead for maximum frame rates on older phones and laptops"
-                checked={performance.liteGlass}
-                onChange={(liteGlass) => setPerformance({ liteGlass })}
+                hint="Keeps real Liquid Glass blur at a lighter radius while disabling heavy optics and samplers for smooth frame rates on mobile and older hardware"
+                checked={graphics.liteActive}
+                onChange={(liteGlass) =>
+                  setPerformance({
+                    liteGlass,
+                    graphicsTier: liteGlass
+                      ? "lite"
+                      : graphics.detectedTier === "lite"
+                        ? "balanced"
+                        : "auto",
+                  })
+                }
               />
             </div>
           </Card>
@@ -1243,6 +1305,12 @@ export default function SettingsPage() {
           </Card>
         </section>
 
+        <section aria-label="AniList and MAL Sync">
+          <Suspense fallback={null}>
+            <SyncImportPanel />
+          </Suspense>
+        </section>
+
         {inAndroidApp && <AndroidUpdatesSection />}
       </div>
     </PageShell>
@@ -1294,7 +1362,7 @@ function AndroidUpdatesSection() {
       setInstalledVer(current);
       setChecked(true);
       if (isUpdateAvailable(current, latest)) {
-        push(`Zenkai v${latest.versionName} is available`, "success");
+        push(`Zenkai · v${latest.versionName} is available`, "success");
       } else {
         push(`Zenkai is up to date (v${current.versionName})`, "info");
       }
@@ -1351,7 +1419,7 @@ function AndroidUpdatesSection() {
             <div>
               <p className="text-[13.5px] font-semibold text-[var(--ink)]">
                 {hasUpdate
-                  ? `Zenkai v${release.versionName} is ready`
+                  ? `Zenkai · v${release.versionName} is ready`
                   : checked
                     ? `You're up to date · v${installedVer.versionName}`
                     : `Zenkai Android · v${installedVer.versionName}`}
@@ -1400,8 +1468,8 @@ function AndroidUpdatesSection() {
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
               <div
-                className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
-                style={{ width: `${Math.max(4, progress.progress)}%` }}
+                className="h-full w-full origin-left rounded-full bg-[var(--accent)] transition-transform duration-200"
+                style={{ transform: `scaleX(${Math.max(0.04, Math.min(1, progress.progress / 100))})` }}
               />
             </div>
           </div>

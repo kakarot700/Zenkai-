@@ -35,7 +35,7 @@
     <meta name="apple-mobile-web-app-title" content="Zenkai" />
     <meta name="mobile-web-app-capable" content="yes" />
 
-    <link rel="icon" type="image/png" href="/logos/icon-obsidian.png" />
+    <link rel="icon" type="image/png" href="/icon-192.png" />
     <!-- Manifest is injected by VitePWA (with icons & Android shortcuts). -->
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -57,11 +57,39 @@
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..700&family=Plus+Jakarta+Sans:ital,wght@0,500;0,600;0,700;1,600;1,700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..700&family=Plus+Jakarta+Sans:ital,wght@0,500;0,600;0,700;1,600;1,700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <title>Zenkai — Stream Anime</title>
+    <script type="speculationrules">
+      {
+        "prefetch": [
+          {
+            "where": { "href_matches": "/*" },
+            "eagerness": "moderate"
+          }
+        ]
+      }
+    </script>
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin:0;background:#000;color:#fff">
+    <div id="root">
+      <div
+        style="min-height:100vh;background:#000;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif"
+      >
+        <div
+          style="display:flex;align-items:center;height:64px;padding:0 20px;font-weight:700;font-size:17px;letter-spacing:-0.02em;opacity:0.9"
+        >
+          Zenkai
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

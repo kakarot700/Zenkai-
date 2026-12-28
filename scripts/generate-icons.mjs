@@ -17,7 +17,7 @@ const ARTIFACTS_OUT = resolve(ROOT, ".aistudio/artifacts/computer_use");
 const ANDROID_RES = resolve(ROOT, "android/app/src/main/res");
 
 const EDITIONS = [
-  { id: "obsidian", label: "Obsidian · Liquid Chrome", src: resolve(IMG_DIR, "zenkai_logo_obsidian_1797161398315.jpg") },
+  { id: "obsidian", label: "Obsidian · Liquid Chrome", src: resolve(IMG_DIR, "zenkai_logo_obsidian_1797161398315.webp") },
   { id: "harmony", label: "Harmony · Frosted Pearl", src: resolve(IMG_DIR, "zenkai_logo_harmony_1797161394650.jpg") },
   { id: "prism", label: "Prism · Dichroic Crystal", src: resolve(IMG_DIR, "zenkai_logo_prism_1797161398147.jpg") },
   { id: "tide", label: "Tide · Abyssal Sea-Glass", src: resolve(IMG_DIR, "zenkai_logo_tide_1797161396469.jpg") },
@@ -48,7 +48,7 @@ function renderRoundedIcon(srcPath, outPath, size, { radiusRatio = 0.24, fullBle
     execFileSync("ffmpeg", [
       "-loglevel", "error", "-y",
       "-i", srcPath,
-      "-vf", `scale=${scaled}:${scaled}:flags=lanczos,crop=${size}:${size}`,
+      "-vf", `scale=${scaled}:${scaled}:flags=lanczos,crop=${size}:${size},format=rgb24`,
       "-frames:v", "1",
       outPath,
     ]);

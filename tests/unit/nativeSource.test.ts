@@ -98,3 +98,44 @@ test("a relay that fails is 'unavailable', never 'the episode is missing'", asyn
   const fine: typeof fetch = async () => Response.json({ ok: false, reason: "missing" });
   assert.deepEqual(await fetchSource("/api/source?h=x", fine), { ok: false, reason: "missing" });
 });
+
+test("parseSourcePayload and parseSourceResponse extract thumbnails and keep them out of subtitle tracks", () => {
+  const parsed = parseSourcePayload({
+    source: "https://cdn.test/master.m3u8",
+    tracks: [
+      { file: "https://cdn.test/en.vtt", label: "English", kind: "captions" },
+      { file: "https://cdn.test/thumbs.vtt", kind: "thumbnails" },
+      { file: "https://cdn.test/chapters.vtt", kind: "chapters" },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.thumbnails, "https://cdn.test/thumbs.vtt");
+  assert.deepEqual(parsed.tracks, [{ url: "https://cdn.test/en.vtt", label: "English" }]);
+
+  const fromTopLevel = parseSourcePayload({
+    source: "https://cdn.test/master.m3u8",
+    thumbnails: "https://cdn.test/top-thumbs.vtt",
+    tracks: [{ file: "https://cdn.test/ignored-thumbs.vtt", kind: "thumbnails" }],
+  });
+  assert.equal(fromTopLevel?.thumbnails, "https://cdn.test/top-thumbs.vtt");
+  assert.deepEqual(fromTopLevel?.tracks, []);
+
+  const relayed = parseSourceResponse({
+    ok: true,
+    playlist: "https://cdn.test/master.m3u8",
+    tracks: [{ url: "https://cdn.test/en.vtt", label: "English" }],
+    thumbnails: "https://cdn.test/thumbs.vtt",
+  });
+  assert.equal(relayed.ok, true);
+  assert.equal(relayed.ok && relayed.thumbnails, "https://cdn.test/thumbs.vtt");
+
+  const insecureThumb = parseSourceResponse({
+    ok: true,
+    playlist: "https://cdn.test/master.m3u8",
+    tracks: [],
+    thumbnails: "http://cdn.test/thumbs.vtt",
+  });
+  assert.equal(insecureThumb.ok, true);
+  assert.equal(insecureThumb.ok && insecureThumb.thumbnails, undefined);
+});
+

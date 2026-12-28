@@ -40,8 +40,30 @@ test("an episode with nowhere left to go says so instead of looping", () => {
   assert.equal(choice.latch, null);
 });
 
+test("an unranked or invalid latched id (such as 'auto') is ignored in favor of the top ranked server", () => {
+  const autoLatched = chooseSource({
+    ranked: ["b", "c"],
+    failed: [],
+    pinned: null,
+    latched: "auto",
+  });
+  assert.equal(autoLatched.activeId, "b");
+  assert.equal(autoLatched.latch, "b");
+
+  const staleLatched = chooseSource({
+    ranked: ["b", "c"],
+    failed: ["b"],
+    pinned: null,
+    latched: "removed-server",
+  });
+  assert.equal(staleLatched.activeId, "c");
+  assert.equal(staleLatched.latch, "c");
+});
+
 test("automatic moves are capped; the last one has to be the viewer's", () => {
+  assert.ok(MAX_AUTO_FAILURES > 2, "budget explores independent engine families beyond 2 failures");
   assert.equal(autoFailureAllowed(0), true);
+  assert.equal(autoFailureAllowed(2), true);
   assert.equal(autoFailureAllowed(MAX_AUTO_FAILURES - 1), true);
   assert.equal(autoFailureAllowed(MAX_AUTO_FAILURES), false);
   assert.equal(autoFailureAllowed(MAX_AUTO_FAILURES + 5), false);

@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { BsCheck2, BsChevronRight, BsGrid3X3Gap, BsListUl } from "react-icons/bs";
-import Sheet from "./Sheet";
-import { LightSegmented } from "./ui";
+import { BsCheck2, BsChevronRight } from "react-icons/bs";
 import { stripHtml } from "@/utils/text";
 import type { EpisodeInfo } from "@/server/allanime";
+import BatchDownloadControl, { type BatchDownloadControlProps } from "./BatchDownloadControl";
 
 export type EpisodeView = "grid" | "list";
 
@@ -113,13 +112,20 @@ export const EpisodeStrip: React.FC<
 };
 
 /** The complete grid, with range chips for long shows. */
-export const EpisodeGrid: React.FC<CommonProps & { className?: string; columns?: string }> = ({
+export const EpisodeGrid: React.FC<
+  CommonProps & {
+    className?: string;
+    columns?: string;
+    batchDownload?: Omit<BatchDownloadControlProps, "episodes" | "watched">;
+  }
+> = ({
   episodes,
   ep,
   watched,
   onPick,
   className = "",
   columns = "grid-cols-5 sm:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8",
+  batchDownload,
 }) => {
   const ranges = useMemo(() => episodeRanges(episodes), [episodes]);
   const [range, setRange] = useState(0);
@@ -147,6 +153,14 @@ export const EpisodeGrid: React.FC<CommonProps & { className?: string; columns?:
 
   return (
     <div className={className}>
+      {batchDownload && (
+        <BatchDownloadControl
+          {...batchDownload}
+          episodes={episodes}
+          watched={watched}
+          compact
+        />
+      )}
       {ranges.length > 0 && (
         /* A hundred ranges must not become a second scrollbar: the strip fades
            at its edge and scrolls the active range into view on its own. */
@@ -192,117 +206,106 @@ export const EpisodeGrid: React.FC<CommonProps & { className?: string; columns?:
   );
 };
 
-/** Episode list with artwork and titles, when the catalog has them. */
+/** Episode list with artwork and titles, chunked into 100-episode ranges for long shows. */
 export const EpisodeList: React.FC<
   CommonProps & { epInfos: Map<number, EpisodeInfo>; className?: string }
 > = ({ episodes, ep, watched, onPick, epInfos, className = "" }) => {
+  const ranges = useMemo(() => episodeRanges(episodes), [episodes]);
+  const [range, setRange] = useState(() => {
+    const hit = ranges.findIndex((r) => ep >= r.from && ep <= r.to);
+    return hit >= 0 ? hit : 0;
+  });
+  useEffect(() => {
+    const hit = ranges.findIndex((r) => ep >= r.from && ep <= r.to);
+    if (hit >= 0) setRange(hit);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ep, episodes.length]);
+  const active = ranges[range];
+  const visible = active ? episodes.filter((n) => n >= active.from && n <= active.to) : episodes;
   const ref = useRef<HTMLDivElement>(null);
-  useScrollToCurrent(ref, `${ep}`, [episodes.length]);
+  const rangeRef = useRef<HTMLDivElement>(null);
+  useScrollToCurrent(ref, `${ep}:${range}`, [visible.length]);
+
+  useEffect(() => {
+    const strip = rangeRef.current;
+    const chip = strip?.querySelector<HTMLElement>("[data-range-current='true']");
+    if (!strip || !chip) return;
+    strip.scrollLeft = Math.max(
+      0,
+      chip.offsetLeft - strip.clientWidth / 2 + chip.offsetWidth / 2
+    );
+  }, [range]);
+
   return (
-    <div ref={ref} className={`light-scroll space-y-1.5 ${className}`}>
-      {episodes.map((n) => {
-        const info = epInfos.get(n);
-        const current = n === ep;
-        return (
-          <button
-            key={n}
-            type="button"
-            onClick={() => onPick(n)}
-            data-current={current}
-            aria-current={current ? "true" : undefined}
-            aria-label={`Episode ${n}${watched.has(n) ? ", watched" : ""}`}
-            className={`press flex w-full gap-3 rounded-[16px] p-2 text-left transition ${
-              current ? "bg-white/[0.09] ring-1 ring-white/15" : "hover:bg-white/[0.04]"
-            }`}
-          >
-            <span className="relative h-14 w-24 shrink-0 overflow-hidden rounded-[11px] bg-white/[0.06]">
-              {info?.thumbnail ? (
-                <img src={info.thumbnail} alt="" loading="lazy" className="h-full w-full object-cover" />
-              ) : (
-                <span className="flex h-full items-center justify-center text-[10px] text-[var(--ink-faint)]">
-                  EP {n}
-                </span>
-              )}
-              {watched.has(n) && (
-                <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--success)] text-[#0b2419]">
-                  <BsCheck2 size={10} />
-                </span>
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span
-                className={`block truncate text-[12.5px] font-semibold ${
-                  current ? "text-[var(--accent)]" : "text-[var(--ink)]"
+    <div className={className}>
+      {ranges.length > 0 && (
+        <div className="watch-range-row">
+          <div ref={rangeRef} className="watch-range-strip">
+            {ranges.map((r, i) => (
+              <button
+                key={r.label}
+                type="button"
+                onClick={() => setRange(i)}
+                aria-pressed={i === range}
+                data-range-current={i === range}
+                className={`tnum shrink-0 rounded-full px-3 py-1.5 text-[11.5px] font-semibold transition ${
+                  i === range
+                    ? "glass liquid-primary text-white"
+                    : "bg-white/[0.05] text-[var(--ink-soft)] hover:bg-white/10"
                 }`}
               >
-                {info?.title ?? `Episode ${n}`}
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div ref={ref} className="light-scroll space-y-1.5">
+        {visible.map((n) => {
+          const info = epInfos.get(n);
+          const current = n === ep;
+          return (
+            <button
+              key={n}
+              type="button"
+              onClick={() => onPick(n)}
+              data-current={current}
+              aria-current={current ? "true" : undefined}
+              aria-label={`Episode ${n}${watched.has(n) ? ", watched" : ""}`}
+              className={`press flex w-full gap-3 rounded-[16px] p-2 text-left transition ${
+                current ? "bg-white/[0.09] ring-1 ring-white/15" : "hover:bg-white/[0.04]"
+              }`}
+            >
+              <span className="relative h-14 w-24 shrink-0 overflow-hidden rounded-[11px] bg-white/[0.06]">
+                {info?.thumbnail ? (
+                  <img src={info.thumbnail} alt="" loading="lazy" className="h-full w-full object-cover" decoding="async" />
+                ) : (
+                  <span className="flex h-full items-center justify-center text-[10px] text-[var(--ink-faint)]">
+                    EP {n}
+                  </span>
+                )}
+                {watched.has(n) && (
+                  <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--success)] text-[#0b2419]">
+                    <BsCheck2 size={10} />
+                  </span>
+                )}
               </span>
-              <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-[var(--ink-soft)]">
-                {stripHtml(info?.description) || "No synopsis yet."}
+              <span className="min-w-0 flex-1">
+                <span
+                  className={`block truncate text-[12.5px] font-semibold ${
+                    current ? "text-[var(--accent)]" : "text-[var(--ink)]"
+                  }`}
+                >
+                  {info?.title ?? `Episode ${n}`}
+                </span>
+                <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-[var(--ink-soft)]">
+                  {stripHtml(info?.description) || "No synopsis yet."}
+                </span>
               </span>
-            </span>
-          </button>
-        );
-      })}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 };
-
-const viewSegments = [
-  { id: "grid" as const, label: <BsGrid3X3Gap size={13} aria-hidden="true" /> },
-  { id: "list" as const, label: <BsListUl size={14} aria-hidden="true" /> },
-];
-
-/** The full episode picker as a sheet. */
-export const EpisodeSheet: React.FC<
-  CommonProps & {
-    open: boolean;
-    onClose: () => void;
-    showName: string;
-    view: EpisodeView;
-    onView: (view: EpisodeView) => void;
-    epInfos: Map<number, EpisodeInfo>;
-    langLabel: string;
-  }
-> = ({ open, onClose, showName, view, onView, epInfos, langLabel, ...common }) => (
-  <Sheet
-    open={open}
-    onClose={onClose}
-    eyebrow={showName}
-    title="Episodes"
-    icon={
-      <span className="icon-badge bg-white/10 text-[11px] font-bold text-white">EP</span>
-    }
-    footer={
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-[11.5px] text-[var(--ink-soft)]">
-          <span className="font-semibold text-[var(--ink)]">{common.watched.size}</span> of{" "}
-          {common.episodes.length} watched · {langLabel}
-        </p>
-        <LightSegmented
-          label="Episode layout"
-          segments={viewSegments}
-          value={view}
-          onChange={(next) => onView(next)}
-        />
-      </div>
-    }
-  >
-    {common.episodes.length === 0 ? (
-      <p className="px-3 py-10 text-center text-[13px] text-[var(--ink-soft)]">
-        No episodes on this audio track yet.
-      </p>
-    ) : view === "grid" ? (
-      <EpisodeGrid {...common} onPick={(n) => { common.onPick(n); onClose(); }} />
-    ) : (
-      <EpisodeList
-        {...common}
-        epInfos={epInfos}
-        onPick={(n) => {
-          common.onPick(n);
-          onClose();
-        }}
-      />
-    )}
-  </Sheet>
-);

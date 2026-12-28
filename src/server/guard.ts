@@ -19,6 +19,30 @@
 import { lookup } from "node:dns/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
+import { isPrivateIp128, normalizeClientQuotaKey } from "./mediaFastPath.js";
+import {
+  BYTE_CHARGE_FLUSH_THRESHOLD,
+  chargeMediaByteQuota,
+  checkMediaByteQuota,
+  consumeMediaRequestQuota,
+  DEFAULT_MEDIA_BYTE_BURST,
+  DEFAULT_MEDIA_BYTE_REFILL_PER_MIN,
+  DEFAULT_MEDIA_BYTE_REFILL_PER_SEC,
+  resetMediaQuotas,
+  setMediaQuotaStore,
+  type QuotaBudget,
+  type QuotaStore,
+} from "./mediaQuota.js";
+
+export {
+  BYTE_CHARGE_FLUSH_THRESHOLD,
+  DEFAULT_MEDIA_BYTE_BURST,
+  DEFAULT_MEDIA_BYTE_REFILL_PER_MIN,
+  DEFAULT_MEDIA_BYTE_REFILL_PER_SEC,
+  setMediaQuotaStore,
+  type QuotaBudget,
+  type QuotaStore,
+};
 
 /** Paths the app itself calls; they are always same-origin in practice. */
 export const RELAY_ORIGINS = (process.env.ALLOWED_RELAY_ORIGINS ?? "")
@@ -66,7 +90,7 @@ export function corsFor(req: IncomingMessage): string {
 export function applyCorsHeaders(
   req: IncomingMessage,
   res: ServerResponse,
-  exposeHeaders = "Content-Length, Content-Range, Content-Disposition, Content-Type"
+  exposeHeaders = "Content-Length, Content-Range, Accept-Ranges, Content-Disposition, Content-Type, Retry-After"
 ): string {
   const cors = corsFor(req);
   res.setHeader("access-control-allow-origin", cors);
@@ -83,7 +107,7 @@ export function handleCorsPreflight(
   if (req.method !== "OPTIONS") return false;
   applyCorsHeaders(req, res);
   res.setHeader("access-control-allow-methods", methods);
-  res.setHeader("access-control-allow-headers", "Range, Accept, Content-Type");
+  res.setHeader("access-control-allow-headers", "Range, If-Range, Accept, Content-Type");
   res.setHeader("access-control-max-age", "86400");
   res.statusCode = 204;
   res.end();
@@ -114,43 +138,189 @@ const WINDOW_MS = 60_000;
 /** Enough headroom for a full 24-minute episode (~250-360 HLS segments) plus active playback. */
 export const DEFAULT_RELAY_RATE_LIMIT = 960;
 const LIMIT = Number(process.env.RELAY_RATE_LIMIT ?? DEFAULT_RELAY_RATE_LIMIT);
-const buckets = new Map<string, number[]>();
+/**
+ * Burst-friendly token bucket capacity for `/api/media` so Turbo multi-segment
+ * downloads (up to 48 parallel workers + hedged retries + live playback) never
+ * self-429 while still capping sustained abuse per caller IP.
+ */
+export const DEFAULT_MEDIA_BURST_LIMIT = 2_400;
+const MEDIA_BURST = Number(process.env.MEDIA_RELAY_RATE_LIMIT ?? DEFAULT_MEDIA_BURST_LIMIT);
+export const DEFAULT_MEDIA_REFILL_PER_SEC = MEDIA_BURST / 60;
+const MAX_BUCKETS = 5_000;
+const COMPACT_THRESHOLD = 64;
+
+interface Bucket {
+  times: number[];
+  head: number;
+}
+
+interface TokenBucket {
+  tokens: number;
+  updatedAt: number;
+}
+
+const buckets = new Map<string, Bucket>();
+const mediaBuckets = new Map<string, TokenBucket>();
+let lastSweepAt = Number.NEGATIVE_INFINITY;
+let lastMediaSweepAt = Number.NEGATIVE_INFINITY;
 
 /** Exposed so a test (and a long-lived instance) can start from empty. */
 export function resetRateLimits(): void {
   buckets.clear();
+  mediaBuckets.clear();
+  lastSweepAt = Number.NEGATIVE_INFINITY;
+  lastMediaSweepAt = Number.NEGATIVE_INFINITY;
+  resetMediaQuotas();
 }
 
-const callerOf = (req: IncomingMessage): string => {
+export const mediaCallerKey = (req: IncomingMessage): string => {
   for (const name of ["x-real-ip", "x-vercel-forwarded-for", "x-forwarded-for"]) {
     const value = headerOf(req, name);
-    if (value) return value.split(",")[0].trim();
+    if (value) return normalizeClientQuotaKey(value);
   }
   return "anonymous";
 };
+
+const callerOf = mediaCallerKey;
 
 export function rateLimit(req: IncomingMessage, now = Date.now()): Budget {
   if (!Number.isFinite(LIMIT) || LIMIT <= 0) {
     return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSeconds: 0 };
   }
   const key = callerOf(req);
-  const seen = (buckets.get(key) ?? []).filter((at) => now - at < WINDOW_MS);
-  if (seen.length >= LIMIT) {
-    const oldest = seen[0];
+  const existing = buckets.get(key);
+  const bucket: Bucket = existing ?? { times: [], head: 0 };
+
+  while (bucket.head < bucket.times.length && now - bucket.times[bucket.head] >= WINDOW_MS) {
+    bucket.head += 1;
+  }
+  if (bucket.head === bucket.times.length) {
+    bucket.times.length = 0;
+    bucket.head = 0;
+  } else if (bucket.head >= COMPACT_THRESHOLD && bucket.head * 2 >= bucket.times.length) {
+    bucket.times = bucket.times.slice(bucket.head);
+    bucket.head = 0;
+  }
+
+  const count = bucket.times.length - bucket.head;
+  if (count >= LIMIT) {
+    const oldest = bucket.times[bucket.head];
     const retryAfterSeconds = Math.max(1, Math.ceil((WINDOW_MS - (now - oldest)) / 1000));
-    // Keep the trimmed list so the window keeps sliding.
-    buckets.set(key, seen);
+    // Refresh LRU position so an actively limited caller stays tracked.
+    if (existing) buckets.delete(key);
+    buckets.set(key, bucket);
     return { allowed: false, remaining: 0, retryAfterSeconds };
   }
-  seen.push(now);
-  buckets.set(key, seen);
-  // A relay sees many clients; an unbounded map of them is a leak.
-  if (buckets.size > 5_000) {
-    for (const [other, times] of buckets) {
-      if (!times.length || now - times[times.length - 1] > WINDOW_MS) buckets.delete(other);
+
+  bucket.times.push(now);
+  // Move accessed key to the tail to maintain O(1) LRU order.
+  if (existing) buckets.delete(key);
+  buckets.set(key, bucket);
+
+  // A relay sees many clients; keep the map bounded without per-request full scans.
+  if (buckets.size > MAX_BUCKETS) {
+    if (now - lastSweepAt >= WINDOW_MS) {
+      lastSweepAt = now;
+      for (const [other, entry] of buckets) {
+        if (
+          entry.head >= entry.times.length ||
+          now - entry.times[entry.times.length - 1] >= WINDOW_MS
+        ) {
+          buckets.delete(other);
+        }
+      }
+    }
+    while (buckets.size > MAX_BUCKETS) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
     }
   }
-  return { allowed: true, remaining: LIMIT - seen.length, retryAfterSeconds: 0 };
+
+  const active = bucket.times.length - bucket.head;
+  return { allowed: true, remaining: LIMIT - active, retryAfterSeconds: 0 };
+}
+
+/**
+ * O(1) per-IP token bucket for `/api/media`. Absorbs high-concurrency Turbo
+ * segment bursts cleanly while refilling continuously and bounding memory via
+ * LRU eviction at `MAX_BUCKETS`.
+ */
+export function mediaRateLimit(req: IncomingMessage, now = Date.now()): Budget {
+  if (!Number.isFinite(MEDIA_BURST) || MEDIA_BURST <= 0) {
+    return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSeconds: 0 };
+  }
+  const refillPerSec = MEDIA_BURST / 60;
+  const key = callerOf(req);
+  const existing = mediaBuckets.get(key);
+  let tokens: number;
+  if (existing) {
+    const elapsedSec = Math.max(0, (now - existing.updatedAt) / 1000);
+    tokens = Math.min(MEDIA_BURST, existing.tokens + elapsedSec * refillPerSec);
+  } else {
+    tokens = MEDIA_BURST;
+  }
+
+  if (tokens < 1) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((1 - tokens) / refillPerSec));
+    const entry: TokenBucket = { tokens, updatedAt: now };
+    if (existing) mediaBuckets.delete(key);
+    mediaBuckets.set(key, entry);
+    return { allowed: false, remaining: 0, retryAfterSeconds };
+  }
+
+  tokens -= 1;
+  const entry: TokenBucket = { tokens, updatedAt: now };
+  if (existing) mediaBuckets.delete(key);
+  mediaBuckets.set(key, entry);
+
+  if (mediaBuckets.size > MAX_BUCKETS) {
+    if (now - lastMediaSweepAt >= WINDOW_MS) {
+      lastMediaSweepAt = now;
+      for (const [other, otherEntry] of mediaBuckets) {
+        if (now - otherEntry.updatedAt >= WINDOW_MS) {
+          mediaBuckets.delete(other);
+        }
+      }
+    }
+    while (mediaBuckets.size > MAX_BUCKETS) {
+      const oldestKey = mediaBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      mediaBuckets.delete(oldestKey);
+    }
+  }
+
+  return { allowed: true, remaining: Math.floor(tokens), retryAfterSeconds: 0 };
+}
+
+/**
+ * Shared-store-backed per-IP request rate limiter for `/api/media` (Node).
+ * Uses Upstash Redis REST when configured, with bounded LRU in-memory fallback.
+ */
+export function mediaRequestQuota(req: IncomingMessage, now = Date.now()): Promise<QuotaBudget> {
+  return consumeMediaRequestQuota(mediaCallerKey(req), { now });
+}
+
+/**
+ * Shared-store-backed per-IP byte-budget pre-check for `/api/media` (Node).
+ */
+export function mediaByteQuotaCheck(
+  req: IncomingMessage,
+  requiredBytes = 1,
+  now = Date.now()
+): Promise<QuotaBudget> {
+  return checkMediaByteQuota(mediaCallerKey(req), requiredBytes, { now });
+}
+
+/**
+ * Shared-store-backed per-IP byte-budget charge for `/api/media` (Node).
+ */
+export function mediaByteQuotaCharge(
+  req: IncomingMessage,
+  bytes: number,
+  now = Date.now()
+): Promise<QuotaBudget> {
+  return chargeMediaByteQuota(mediaCallerKey(req), bytes, { now });
 }
 
 // ── addresses ────────────────────────────────────────────────
@@ -167,6 +337,41 @@ export interface ResolvedAddress {
 
 export type HostResolver = (hostname: string) => Promise<ResolvedAddress[]>;
 
+/** Positive (public) host validation TTL: short enough to limit DNS rebinding, long enough to absorb bursts. */
+export const PUBLIC_HOST_TTL_MS = 30_000;
+/** Confirmed private host validation TTL: shorter window for negative results. */
+export const PRIVATE_HOST_TTL_MS = 5_000;
+/** Upper bound on cached hostnames to prevent unbounded memory growth. */
+export const MAX_HOST_CACHE_ENTRIES = 1_000;
+
+interface HostCacheEntry {
+  allowed: boolean;
+  expiresAt: number;
+}
+
+const hostCache = new Map<string, HostCacheEntry>();
+const inFlightHostLookups = new Map<string, Promise<boolean>>();
+let hostCacheGeneration = 0;
+
+/** Clears cached DNS validation results and in-flight lookups (used by tests and resolver swaps). */
+export function resetHostCache(): void {
+  hostCacheGeneration += 1;
+  hostCache.clear();
+  inFlightHostLookups.clear();
+}
+
+function pruneHostCache(now: number): void {
+  if (hostCache.size <= MAX_HOST_CACHE_ENTRIES) return;
+  for (const [key, entry] of hostCache) {
+    if (entry.expiresAt <= now) hostCache.delete(key);
+  }
+  if (hostCache.size <= MAX_HOST_CACHE_ENTRIES) return;
+  for (const key of hostCache.keys()) {
+    hostCache.delete(key);
+    if (hostCache.size <= MAX_HOST_CACHE_ENTRIES) break;
+  }
+}
+
 const defaultResolver: HostResolver = async (hostname) =>
   (await lookup(hostname, { all: true, verbatim: true })).map((entry) => ({
     address: entry.address,
@@ -178,48 +383,38 @@ let resolveHost: HostResolver = defaultResolver;
 /** Tests (and a self-hosted deployment behind split DNS) may replace this. */
 export function setHostResolver(resolver: HostResolver | null): void {
   resolveHost = resolver ?? defaultResolver;
+  resetHostCache();
 }
 
-/** True for every range a relay must never reach: loopback, LAN, metadata. */
+/** True for every range a relay must never reach: loopback, LAN, CGNAT, 128-bit IPv6 private/mapped, metadata. */
 export function isPrivateAddress(address: string): boolean {
   const bare = address.replace(/^\[|\]$/g, "");
   const family = isIP(bare);
-  if (family === 4) {
-    const [a, b] = bare.split(".").map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
-  }
-  if (family === 6) {
-    const normal = bare.toLowerCase();
-    const dotted = normal.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (dotted) return isPrivateAddress(dotted[1]);
-    // URL normalises `::ffff:127.0.0.1` into hex; unwrap it the same way.
-    const hexed = normal.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hexed) {
-      const high = parseInt(hexed[1], 16);
-      const low = parseInt(hexed[2], 16);
-      return isPrivateAddress(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`);
-    }
-    return (
-      normal === "::" ||
-      normal === "::1" ||
-      normal.startsWith("::") ||
-      normal.startsWith("fc") ||
-      normal.startsWith("fd") ||
-      normal.startsWith("fe80") ||
-      normal.startsWith("ff")
-    );
+  if (family === 4 || family === 6) {
+    return isPrivateIp128(bare);
   }
   return true; // not an address at all: never let it through
+}
+
+/**
+ * Resolves `hostname` and returns its validated public IP addresses, or `null`
+ * if any resolved address is private/internal (preventing DNS-rebinding TOCTOU).
+ */
+export async function resolvePublicHostAddresses(hostname: string): Promise<ResolvedAddress[] | null> {
+  const bare = hostname.replace(/^\[|\]$/g, "");
+  if (!bare) return null;
+  const literalFamily = isIP(bare);
+  if (literalFamily) {
+    return isPrivateAddress(bare) ? null : [{ address: bare, family: literalFamily }];
+  }
+  try {
+    const answers = await resolveHost(bare.toLowerCase());
+    if (!answers.length) return null;
+    if (!answers.every((answer) => !isPrivateAddress(answer.address))) return null;
+    return answers;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -229,12 +424,44 @@ export function isPrivateAddress(address: string): boolean {
  */
 export async function isPublicHost(hostname: string): Promise<boolean> {
   const bare = hostname.replace(/^\[|\]$/g, "");
+  if (!bare) return false;
   if (isIP(bare)) return !isPrivateAddress(bare);
-  try {
-    const answers = await resolveHost(bare);
-    if (!answers.length) return false;
-    return answers.every((answer) => !isPrivateAddress(answer.address));
-  } catch {
-    return false;
+
+  const key = bare.toLowerCase();
+  const now = Date.now();
+  const cached = hostCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > now) return cached.allowed;
+    hostCache.delete(key);
   }
+
+  const existing = inFlightHostLookups.get(key);
+  if (existing) return existing;
+
+  const generation = hostCacheGeneration;
+  let pending: Promise<boolean> | null = null;
+  pending = (async () => {
+    try {
+      const answers = await resolveHost(key);
+      if (!answers.length) return false;
+      const allowed = answers.every((answer) => !isPrivateAddress(answer.address));
+      if (generation === hostCacheGeneration) {
+        const resolvedAt = Date.now();
+        const ttl = allowed ? PUBLIC_HOST_TTL_MS : PRIVATE_HOST_TTL_MS;
+        hostCache.delete(key);
+        hostCache.set(key, { allowed, expiresAt: resolvedAt + ttl });
+        pruneHostCache(resolvedAt);
+      }
+      return allowed;
+    } catch {
+      return false;
+    } finally {
+      if (inFlightHostLookups.get(key) === pending) {
+        inFlightHostLookups.delete(key);
+      }
+    }
+  })();
+
+  inFlightHostLookups.set(key, pending);
+  return pending;
 }
