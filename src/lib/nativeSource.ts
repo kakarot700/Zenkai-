@@ -22,6 +22,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { StreamLang } from "@/server/streamTypes.js";
+import type { Variant } from "./hls.js";
 import { apiUrl, isCrossOriginApi } from "./apiOrigin.js";
 
 export interface NativeSpec {
@@ -148,11 +149,124 @@ export interface SkipSpan {
   end: number;
 }
 
+export type SkipMarkerType = "op" | "ed" | "recap" | "mixed-op" | "mixed-ed";
+export type SkipMarkerSource = "provider" | "aniskip";
+
+export interface SkipMarker {
+  type: SkipMarkerType;
+  start: number;
+  end: number;
+  label: string;
+  source: SkipMarkerSource;
+}
+
+export function skipMarkerDefaultLabel(type: SkipMarkerType): string {
+  switch (type) {
+    case "op":
+      return "Opening";
+    case "mixed-op":
+      return "Mixed Opening";
+    case "ed":
+      return "Ending";
+    case "mixed-ed":
+      return "Mixed Ending";
+    case "recap":
+      return "Recap";
+  }
+}
+
+export function skipMarkersFromProviderSpans(
+  intro?: SkipSpan | null,
+  outro?: SkipSpan | null
+): SkipMarker[] {
+  const markers: SkipMarker[] = [];
+  if (intro && Number.isFinite(intro.start) && Number.isFinite(intro.end) && intro.end > intro.start) {
+    markers.push({
+      type: "op",
+      start: intro.start,
+      end: intro.end,
+      label: skipMarkerDefaultLabel("op"),
+      source: "provider",
+    });
+  }
+  if (outro && Number.isFinite(outro.start) && Number.isFinite(outro.end) && outro.end > outro.start) {
+    markers.push({
+      type: "ed",
+      start: outro.start,
+      end: outro.end,
+      label: skipMarkerDefaultLabel("ed"),
+      source: "provider",
+    });
+  }
+  markers.sort((a, b) => a.start - b.start || a.end - b.end);
+  return markers;
+}
+
+function spansOverlap(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
+  return a.start < b.end && b.start < a.end;
+}
+
+function isValidMarker(marker: SkipMarker): boolean {
+  return (
+    Number.isFinite(marker.start) &&
+    Number.isFinite(marker.end) &&
+    marker.start >= 0 &&
+    marker.end > marker.start &&
+    marker.end <= 86_400
+  );
+}
+
+/**
+ * Deterministically merges provider skip spans and AniSkip markers:
+ * - Preserves provider `op` (intro) and `ed` (outro) markers when present.
+ * - Fills missing `op` or `ed` markers from AniSkip.
+ * - Includes non-overlapping `recap`, `mixed-op`, and `mixed-ed` markers from AniSkip.
+ * - Returns all accepted markers sorted by `start` ascending.
+ */
+export function mergeSkipMarkers(
+  providerMarkers: readonly SkipMarker[],
+  aniSkipMarkers: readonly SkipMarker[]
+): SkipMarker[] {
+  const accepted: SkipMarker[] = [];
+  let hasProviderOp = false;
+  let hasProviderEd = false;
+
+  const sortedProvider = providerMarkers
+    .filter(isValidMarker)
+    .slice()
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  for (const marker of sortedProvider) {
+    if (accepted.some((existing) => spansOverlap(existing, marker))) continue;
+    accepted.push(marker);
+    if (marker.type === "op") hasProviderOp = true;
+    if (marker.type === "ed") hasProviderEd = true;
+  }
+
+  const sortedAniSkip = aniSkipMarkers
+    .filter(isValidMarker)
+    .slice()
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  for (const marker of sortedAniSkip) {
+    if (marker.type === "op" && hasProviderOp) continue;
+    if (marker.type === "ed" && hasProviderEd) continue;
+    if (accepted.some((existing) => spansOverlap(existing, marker))) continue;
+    accepted.push(marker);
+  }
+
+  accepted.sort((a, b) => a.start - b.start || a.end - b.end);
+  return accepted;
+}
+
 export interface ResolvedSource {
   playlist: string;
   tracks: { url: string; label: string }[];
+  thumbnails?: string | null;
   intro?: SkipSpan | null;
   outro?: SkipSpan | null;
+  /** Pre-parsed HLS master variants extracted during server-side playlist verification (0ms quality discovery). */
+  variants?: Variant[];
 }
 
 const https = (value: unknown): string | null =>
@@ -197,6 +311,7 @@ export function parseSourcePayload(payload: unknown): ResolvedSource | null {
   if (!playlist) return null;
 
   const tracks: { url: string; label: string }[] = [];
+  let thumbnails: string | null = urlIn(record.thumbnails);
   const rawTracks = Array.isArray(record.tracks)
     ? record.tracks
     : Array.isArray(record.subtitles)
@@ -207,7 +322,11 @@ export function parseSourcePayload(payload: unknown): ResolvedSource | null {
     if (!url) continue;
     const meta = (track ?? {}) as Record<string, unknown>;
     const kind = typeof meta.kind === "string" ? meta.kind.toLowerCase() : "";
-    if (kind === "thumbnails" || kind === "chapters") continue;
+    if (kind === "thumbnails") {
+      if (!thumbnails) thumbnails = url;
+      continue;
+    }
+    if (kind === "chapters") continue;
     const label =
       (typeof meta.label === "string" && meta.label) ||
       (typeof meta.lang === "string" && meta.lang) ||
@@ -233,6 +352,7 @@ export function parseSourcePayload(payload: unknown): ResolvedSource | null {
   return {
     playlist,
     tracks,
+    ...(thumbnails ? { thumbnails } : {}),
     ...(intro ? { intro } : {}),
     ...(outro ? { outro } : {}),
   };
@@ -244,8 +364,10 @@ export type SourceResponse =
       ok: true;
       playlist: string;
       tracks: { url: string; label: string }[];
+      thumbnails?: string | null;
       intro?: SkipSpan | null;
       outro?: SkipSpan | null;
+      variants?: Variant[];
     }
   | { ok: false; reason: "missing" | "unavailable" };
 
@@ -280,14 +402,34 @@ export function parseSourceResponse(payload: unknown): SourceResponse {
             return [{ url, label: typeof label === "string" && label ? label : "Subtitles" }];
           })
         : [];
+      const thumbnails = https(record.thumbnails);
       const intro = parseSkipSpan(record.intro);
       const outro = parseSkipSpan(record.outro);
+      const variants = Array.isArray(record.variants)
+        ? (record.variants as unknown[]).flatMap((item) => {
+            if (!item || typeof item !== "object") return [];
+            const v = item as Record<string, unknown>;
+            const url = https(v.url);
+            if (!url) return [];
+            const height =
+              typeof v.height === "number" && Number.isFinite(v.height) && v.height > 0
+                ? Math.round(v.height)
+                : null;
+            const bandwidth =
+              typeof v.bandwidth === "number" && Number.isFinite(v.bandwidth) && v.bandwidth > 0
+                ? Math.round(v.bandwidth)
+                : 0;
+            return [{ url, bandwidth, height }];
+          })
+        : [];
       return {
         ok: true,
         playlist,
         tracks,
+        ...(thumbnails ? { thumbnails } : {}),
         ...(intro ? { intro } : {}),
         ...(outro ? { outro } : {}),
+        ...(variants.length ? { variants } : {}),
       };
     }
   }

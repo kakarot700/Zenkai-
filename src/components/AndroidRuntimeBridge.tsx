@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BsCloudArrowDown, BsX } from "react-icons/bs";
 import { useLocation, useNavigate } from "react-router-dom";
 import { usePWAInstallLifecycle } from "@/hooks/usePWAInstall";
@@ -12,8 +12,20 @@ import {
   type AndroidUpdateProgress,
 } from "@/lib/androidUpdater";
 import { isCapacitorAndroid, type RuntimeWindowLike } from "@/lib/pwa";
+import { createAbortController } from "@/lib/browserCompat";
+import { subscribeNativeDownloadStoreBridge } from "@/lib/nativeDownloadBridge";
+import {
+  consumeAndroidPendingDeepLink,
+  syncAndroidWidgetAndShortcuts,
+} from "@/lib/androidNativePolish";
+import { getWatchHistory } from "@/server/stream";
 import useToasts from "@/lib/toast";
 import { normalizeListenerRegistration } from "@/lib/capacitorListener";
+import {
+  notifyAndroidFirstPaint,
+  requestAndroidLocalProxyConfig,
+  type AndroidNativeBridgeWindow,
+} from "@/lib/androidNativeBridge";
 
 interface CapacitorAppPlugin {
   addListener?: (
@@ -28,6 +40,9 @@ interface CapacitorBridgeWindow extends RuntimeWindowLike {
     Plugins?: {
       App?: CapacitorAppPlugin;
     };
+  };
+  ZenkaiPipBridge?: {
+    notifyFirstPaint?: () => void;
   };
 }
 
@@ -44,6 +59,25 @@ export default function AndroidRuntimeBridge() {
   const location = useLocation();
   const navigate = useNavigate();
   const push = useToasts((s) => s.push);
+
+  const pathnameRef = useRef(location.pathname);
+  const navigateRef = useRef(navigate);
+
+  useEffect(() => {
+    pathnameRef.current = location.pathname;
+    navigateRef.current = navigate;
+  }, [location.pathname, navigate]);
+
+  // Signal native Android SplashScreen that the React tree has mounted and painted.
+  useEffect(() => {
+    const win = window as unknown as CapacitorBridgeWindow & AndroidNativeBridgeWindow;
+    if (!isCapacitorAndroid(win)) return;
+    requestAndroidLocalProxyConfig(win);
+    const frameId = window.requestAnimationFrame(() => {
+      notifyAndroidFirstPaint(win);
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, []);
 
   const [availableUpdate, setAvailableUpdate] = useState<AndroidReleaseInfo | null>(null);
   const [updating, setUpdating] = useState(false);
@@ -74,6 +108,63 @@ export default function AndroidRuntimeBridge() {
     }
   }, []);
 
+  // Native Android download engine event bridge & reload reconciliation
+  useEffect(() => {
+    const win = window as unknown as CapacitorBridgeWindow;
+    if (!isCapacitorAndroid(win)) return;
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void subscribeNativeDownloadStoreBridge(win).then((unsub) => {
+      if (!active) {
+        unsub();
+        return;
+      }
+      dispose = unsub;
+    });
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, []);
+
+  // Android Home Screen Widget mirror, Dynamic App Shortcuts, and deep-link handoff
+  useEffect(() => {
+    const win = window as unknown as CapacitorBridgeWindow;
+    if (!isCapacitorAndroid(win)) return;
+
+    const pushWidgetSnapshot = () => {
+      const history = getWatchHistory();
+      const continueWatching = history.slice(0, 4).map((item) => ({
+        title: item.title,
+        subtitle: `Episode ${item.ep} · ${item.lang.toUpperCase()}`,
+        route: `/watch/${encodeURIComponent(item.id)}/${item.ep}`,
+      }));
+      void syncAndroidWidgetAndShortcuts(continueWatching, [], win);
+    };
+
+    pushWidgetSnapshot();
+    void consumeAndroidPendingDeepLink(win).then((route) => {
+      if (route && route !== location.pathname) {
+        navigate(route);
+      }
+    });
+
+    const onFocus = () => {
+      void consumeAndroidPendingDeepLink(win).then((route) => {
+        if (route && route !== location.pathname) {
+          navigate(route);
+        }
+      });
+    };
+
+    window.addEventListener("zenkai:watch-history-updated", pushWidgetSnapshot);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("zenkai:watch-history-updated", pushWidgetSnapshot);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [location.pathname, navigate]);
+
   // Native hardware Back-button handling
   useEffect(() => {
     const win = window as unknown as CapacitorBridgeWindow;
@@ -93,10 +184,10 @@ export default function AndroidRuntimeBridge() {
           openDialog.dispatchEvent(new Event("cancel", { cancelable: true }));
           return;
         }
-        if (location.pathname !== "/" && canGoBack) {
-          navigate(-1);
-        } else if (location.pathname !== "/") {
-          navigate("/", { replace: true });
+        if (pathnameRef.current !== "/" && canGoBack) {
+          navigateRef.current(-1);
+        } else if (pathnameRef.current !== "/") {
+          navigateRef.current("/", { replace: true });
         } else {
           void appPlugin.exitApp?.();
         }
@@ -119,7 +210,7 @@ export default function AndroidRuntimeBridge() {
       active = false;
       removeListener?.();
     };
-  }, [location.pathname, navigate]);
+  }, []);
 
   // Automatic background update check inside native Capacitor Android app
   useEffect(() => {
@@ -134,7 +225,7 @@ export default function AndroidRuntimeBridge() {
       // ignore storage errors
     }
 
-    const controller = new AbortController();
+    const controller = createAbortController();
     void Promise.all([
       getInstalledAndroidVersion(),
       fetchLatestAndroidRelease(controller.signal),
@@ -199,7 +290,7 @@ export default function AndroidRuntimeBridge() {
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-[13px] font-semibold text-[var(--ink)]">
-              Zenkai v{availableUpdate.versionName} available
+              Zenkai · v{availableUpdate.versionName} available
             </p>
             <p className="truncate text-[11.5px] text-[var(--ink-soft)]">
               {updating
@@ -227,8 +318,8 @@ export default function AndroidRuntimeBridge() {
         {updating && progress && (
           <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
             <div
-              className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
-              style={{ width: `${Math.max(5, progress.progress)}%` }}
+              className="h-full w-full origin-left rounded-full bg-[var(--accent)] transition-transform duration-200"
+              style={{ transform: `scaleX(${Math.max(0.05, Math.min(1, progress.progress / 100))})` }}
             />
           </div>
         )}

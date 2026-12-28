@@ -4,15 +4,19 @@
 //  reconciliation, and optional Web Notification API alerts.
 // ─────────────────────────────────────────────────────────────
 
-import { titleKey, sameAnime } from "./animeIdentity";
+import { AnimeIndex, titleKey, sameAnime } from "./animeIdentity";
 export { sameAnime } from "./animeIdentity";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { deviceJSONStorage } from "@/lib/deviceStorage";
-import {
-  formatBroadcastTime,
-  type ScheduleItem,
-} from "@/server/schedule";
+import type { ScheduleItem } from "@/server/schedule";
+
+function formatBroadcastTime(airingAtSec: number): string {
+  return new Date(airingAtSec * 1000).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 import {
   getNativeNotificationPermission,
   isNativeNotificationsAvailable,
@@ -115,16 +119,29 @@ export function makeAnimeKey(target: {
   return `title:${titleKey(target.title)}`;
 }
 
+const reminderIndexCache = new WeakMap<
+  Record<string, ReminderSubscription>,
+  AnimeIndex<ReminderSubscription>
+>();
+
+function getReminderIndex(
+  reminders: Record<string, ReminderSubscription>
+): AnimeIndex<ReminderSubscription> {
+  let index = reminderIndexCache.get(reminders);
+  if (!index) {
+    index = new AnimeIndex(Object.values(reminders));
+    reminderIndexCache.set(reminders, index);
+  }
+  return index;
+}
+
 export function findReminderEntry(
   reminders: Record<string, ReminderSubscription>,
   target: { catalogId?: string | null; aniListId?: number | null; malId?: number | null; title?: string | null }
 ): ReminderSubscription | undefined {
   const direct = reminders[makeAnimeKey(target)];
   if (direct && sameAnime(direct, target)) return direct;
-  for (const sub of Object.values(reminders)) {
-    if (sameAnime(sub, target)) return sub;
-  }
-  return undefined;
+  return getReminderIndex(reminders).findFirst(target);
 }
 
 export type BrowserPermissionState = "granted" | "denied" | "default" | "unsupported";
@@ -374,10 +391,12 @@ const useNotifications = create<NotificationsState>()(
         let nextItems = [...state.items];
         const freshAlerts: NotificationItem[] = [];
 
+        const scheduleIndex = new AnimeIndex(schedule);
+
         // Refresh next upcoming episode info on saved reminders
         for (const [remKey, rem] of Object.entries(nextReminders)) {
-          const matchingSlots = schedule
-            .filter((slot) => sameAnime(rem, slot))
+          const matchingSlots = scheduleIndex
+            .findAll(rem)
             .sort((a, b) => a.airingAt - b.airingAt);
           if (matchingSlots.length === 0) continue;
           const upcomingSlot =
@@ -407,6 +426,16 @@ const useNotifications = create<NotificationsState>()(
           }
         }
 
+        const activeReminders = remindersChanged ? nextReminders : state.reminders;
+        const reminderIndex = remindersChanged
+          ? new AnimeIndex(Object.values(nextReminders))
+          : getReminderIndex(state.reminders);
+        if (remindersChanged) {
+          reminderIndexCache.set(nextReminders, reminderIndex);
+        }
+        const followedIndex =
+          state.autoNotifyWatching && followed.length > 0 ? new AnimeIndex(followed) : null;
+
         const isWatched = (catalogId: string | null, ep: number): boolean => {
           if (!catalogId) return false;
           return Boolean(
@@ -416,10 +445,8 @@ const useNotifications = create<NotificationsState>()(
         };
 
         for (const slot of schedule) {
-          const reminderMatch = findReminderEntry(nextReminders, slot);
-          const followedMatch = state.autoNotifyWatching
-            ? followed.find((f) => sameAnime(f, slot))
-            : undefined;
+          const reminderMatch = findReminderEntry(activeReminders, slot);
+          const followedMatch = followedIndex ? followedIndex.findFirst(slot) : undefined;
           if (!reminderMatch && !followedMatch) continue;
 
           const catalogId = slot.catalogId ?? reminderMatch?.catalogId ?? followedMatch?.catalogId ?? null;

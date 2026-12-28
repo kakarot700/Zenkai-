@@ -1,20 +1,23 @@
 import React, { useEffect, useRef } from "react";
+import { subscribeScroll } from "@/lib/scrollHub";
+
+const SUPPORTS_SCROLL_TIMELINE =
+  typeof CSS !== "undefined" &&
+  typeof CSS.supports === "function" &&
+  CSS.supports("animation-timeline", "scroll()");
 
 /**
- * GPU-composited reading progress bar driven directly via transform: scaleX()
- * so scrolling never triggers React re-renders or layout recalculation.
+ * GPU-composited reading progress bar. Uses native CSS `animation-timeline: scroll(root y)`
+ * on Chromium 115+ for zero main-thread scroll work, falling back to the shared passive
+ * rAF scroll hub on Chrome 64–114 / Safari / Firefox.
  */
 const ScrollProgressBar: React.FC = () => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    let raf = 0;
-    const update = () => {
-      raf = 0;
-      const el = document.documentElement;
-      const max = el.scrollHeight - el.clientHeight;
-      const progress = max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0;
+    if (SUPPORTS_SCROLL_TIMELINE) return;
+    return subscribeScroll(({ progress }) => {
       const wrap = wrapRef.current;
       const bar = barRef.current;
       if (!wrap || !bar) return;
@@ -24,30 +27,24 @@ const ScrollProgressBar: React.FC = () => {
         wrap.style.opacity = "1";
         bar.style.transform = `scaleX(${progress})`;
       }
-    };
-    const onScroll = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(update);
-    };
-    update();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      if (raf) cancelAnimationFrame(raf);
-    };
+    });
   }, []);
 
   return (
     <div
       ref={wrapRef}
-      style={{ opacity: 0 }}
-      className="pointer-events-none fixed inset-x-0 top-0 z-[70] h-[3px] transition-opacity duration-150"
+      style={SUPPORTS_SCROLL_TIMELINE ? undefined : { opacity: 0 }}
+      className={`pointer-events-none fixed inset-x-0 top-0 z-[70] h-[3px] transition-opacity duration-150 ${
+        SUPPORTS_SCROLL_TIMELINE ? "zenkai-scroll-progress-wrap" : ""
+      }`}
       aria-hidden="true"
     >
       <div
         ref={barRef}
-        style={{ transform: "scaleX(0)" }}
-        className="h-full w-full origin-left bg-gradient-to-r from-red-700 via-red-500 to-red-600 shadow-[0_0_10px_rgba(220,38,38,0.8)] will-change-transform"
+        style={SUPPORTS_SCROLL_TIMELINE ? undefined : { transform: "scaleX(0)" }}
+        className={`h-full w-full origin-left bg-gradient-to-r from-red-700 via-red-500 to-red-600 shadow-[0_0_10px_rgba(220,38,38,0.8)] will-change-transform ${
+          SUPPORTS_SCROLL_TIMELINE ? "zenkai-scroll-progress-bar" : ""
+        }`}
       />
     </div>
   );

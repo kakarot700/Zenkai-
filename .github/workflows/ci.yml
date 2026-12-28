@@ -53,6 +53,9 @@ jobs:
       - name: Report bundle size
         run: node scripts/bundle-report.mjs
 
+      - name: Audit WebView bundle compatibility
+        run: npm run compat:audit
+
   browser:
     name: Browser tests
     runs-on: ubuntu-latest

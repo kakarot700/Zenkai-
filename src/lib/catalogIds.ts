@@ -1,4 +1,7 @@
+import { setBoundedMapEntry } from "./boundedCache.js";
+
 const ID_MAP_KEY = "otaku-anilist-map-v1";
+const MAX_MEM_ID_ENTRIES = 250;
 const memIdMap = new Map<number, string>();
 let idMapHydrated = false;
 
@@ -13,7 +16,7 @@ function hydrateIdMap(): void {
       for (const [k, v] of Object.entries(parsed)) {
         const n = Number(k);
         if (Number.isSafeInteger(n) && n > 0 && typeof v === "string" && v) {
-          memIdMap.set(n, v);
+          setBoundedMapEntry(memIdMap, n, v, MAX_MEM_ID_ENTRIES);
         }
       }
     }
@@ -25,7 +28,7 @@ function hydrateIdMap(): void {
 export function saveIdMapping(aniListId: number, catalogId: string): void {
   hydrateIdMap();
   if (memIdMap.get(aniListId) === catalogId) return;
-  memIdMap.set(aniListId, catalogId);
+  setBoundedMapEntry(memIdMap, aniListId, catalogId, MAX_MEM_ID_ENTRIES);
   try {
     const entries = [...memIdMap.entries()].slice(-150);
     const obj: Record<string, string> = {};
@@ -40,6 +43,15 @@ export function getKnownCatalogId(aniListId: number | null | undefined): string 
   if (!aniListId) return null;
   hydrateIdMap();
   return memIdMap.get(aniListId) ?? null;
+}
+
+export function getKnownAniListId(catalogId: string | null | undefined): number | null {
+  if (!catalogId) return null;
+  hydrateIdMap();
+  for (const [aniListId, mapped] of memIdMap.entries()) {
+    if (mapped === catalogId) return aniListId;
+  }
+  return null;
 }
 
 export function canonicalId(id: string) {

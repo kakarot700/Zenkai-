@@ -97,7 +97,7 @@ export default function HistoryPage() {
                           src={p.poster ?? undefined}
                           alt=""
                           className="h-[62px] w-[43px] rounded-[12px] object-cover"
-                        />
+                          decoding="async" />
                       </Link>
                       <div className="min-w-0 flex-1">
                         <Link

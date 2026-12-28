@@ -8,17 +8,14 @@ answered yet.
 
 ## Android release
 
-- **Current release:** v1.4.2 (versionCode 9)
+- **Current line:** v2.0.0 (`app.otaku.anime`)
 - **Download page:** <https://zenkai.devs.surf>
-- **Direct APK:** <https://zenkai.devs.surf/downloads/zenkai-1.4.2.apk>
 - **Live release manifest:** <https://zenkai.devs.surf/android-release.json>
 - **Minimum Android version:** 7.0+
-- **APK size:** 23,411,638 bytes
-- **SHA-256:** `7423973628fcbe4e9f7fb9f647b64b7ccb7d768849fb043ef1512d72e685c870`
 
-Version 1.4.2 uses the same signing identity as v1.4.0 and v1.4.1 and can
-update them in place. The signing identity changed between v1.3.0 and v1.4.0,
-so installations on v1.3.0 must be reinstalled before moving to a newer build.
+Version 2.0.0 promotes all upgrades from the `zankaiv2` experiment back into
+main Zenkai (`app.otaku.anime`), signed with the original Zenkai v3 release
+keystore so existing `v1.4.2` and earlier installs update seamlessly in place.
 
 ```bash
 npm ci

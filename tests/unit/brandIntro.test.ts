@@ -145,7 +145,7 @@ test("only the unified Obsidian 3D Liquid Chrome Z logo exists in public/logos a
   const assetImages = fs
     .readdirSync(path.resolve("src/assets/images"))
     .filter((f) => f.includes("zenkai_logo"));
-  assert.deepEqual(assetImages, ["zenkai_logo_obsidian_1797161398315.jpg"]);
+  assert.deepEqual(assetImages, ["zenkai_logo_obsidian_1797161398315.webp"]);
 });
 
 test("isCapacitorAndroid handles standard Capacitor bridge and plugin fallback while honoring false", () => {

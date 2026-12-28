@@ -40,3 +40,59 @@ export function playerSignal(payload: unknown): "alive" | "played" | "ended" | "
     default: return null;
   }
 }
+
+/**
+ * Validate whether a media URL is safe and playable in `<video>` / `hls.js`.
+ * Permits `https:`, `blob:` (Offline Vault / OPFS / BYOS), Capacitor local file URIs
+ * (`capacitor://`, `https://localhost/_capacitor_file_/`, `http://localhost/_capacitor_file_/`),
+ * and local `http:` (`localhost`, `127.0.0.1`, `[::1]`, LAN IPv4), while strictly
+ * blocking `javascript:`, `data:`, `vbscript:`, and malformed URIs.
+ */
+export function isPlayableMediaUrl(rawUrl: string | null | undefined): boolean {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+
+  // Reject dangerous or non-media schemes explicitly
+  if (/^(?:javascript|data|vbscript|about|file):/i.test(trimmed)) {
+    return false;
+  }
+
+  if (/^blob:/i.test(trimmed)) {
+    // Allow standard browser & Capacitor blob URLs (blob:https://..., blob:http://localhost..., blob:capacitor://..., blob:null/...)
+    return /^blob:(?:https?:\/\/|capacitor:\/\/|null\/)/i.test(trimmed);
+  }
+
+  if (/^capacitor:\/\//i.test(trimmed)) {
+    return trimmed.length > "capacitor://".length;
+  }
+
+  if (/^https:\/\//i.test(trimmed)) {
+    return trimmed.length > "https://".length;
+  }
+
+  if (/^http:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host === "[::1]" ||
+        host === "::1" ||
+        /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+        /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+        /^172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host) ||
+        parsed.pathname.startsWith("/_capacitor_file_/")
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  return false;
+}
+

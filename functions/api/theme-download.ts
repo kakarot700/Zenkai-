@@ -41,9 +41,14 @@ export async function onRequest(context: EdgeContext): Promise<Response> {
   }
 
   try {
+    const timeoutSignal = AbortSignal.timeout(25_000);
+    const combinedSignal =
+      typeof AbortSignal.any === "function" && request.signal
+        ? AbortSignal.any([request.signal, timeoutSignal])
+        : request.signal ?? timeoutSignal;
     const built = await buildThemeAudio(
       { title, artist, anime },
-      { signal: AbortSignal.timeout(25_000) }
+      { signal: combinedSignal }
     );
     if (!built) {
       headers.set("content-type", "text/plain; charset=utf-8");

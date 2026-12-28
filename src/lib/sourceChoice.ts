@@ -16,8 +16,8 @@
 //  episode that is nowhere still has to end somewhere.
 // ─────────────────────────────────────────────────────────────
 
-/** How many times a source may be swapped automatically for one episode. */
-export const MAX_AUTO_FAILURES = 2;
+/** How many times a source may be swapped automatically across independent engine families for one episode. */
+export const MAX_AUTO_FAILURES = 6;
 
 export interface ChoiceInput {
   /** source ids, best first (already excluding failed ones is fine, not required) */
@@ -38,10 +38,13 @@ export interface Choice {
 export function chooseSource({ ranked, failed, pinned, latched }: ChoiceInput): Choice {
   if (pinned && !failed.includes(pinned)) return { activeId: pinned, latch: pinned };
   // Latched wins over ranking: a late probe result must not move the picture.
-  if (latched && !failed.includes(latched)) return { activeId: latched, latch: latched };
+  if (latched && ranked.includes(latched) && !failed.includes(latched)) {
+    return { activeId: latched, latch: latched };
+  }
   const next = ranked.find((id) => !failed.includes(id)) ?? null;
   return { activeId: next, latch: next };
 }
 
 /** Is another automatic move allowed, or is it time to ask? */
-export const autoFailureAllowed = (failed: number): boolean => failed < MAX_AUTO_FAILURES;
+export const autoFailureAllowed = (failed: number, budget = MAX_AUTO_FAILURES): boolean =>
+  failed < budget;

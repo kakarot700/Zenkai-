@@ -7,8 +7,22 @@ import {
   familyLabel,
   groupByFamily,
   mirrorsOf,
+  pingServer,
+  probeServers,
   rankServers,
 } from "../../src/server/stream";
+import {
+  recordAutoServerFailure,
+  recordAutoServerSuccess,
+  resetAutoServerTelemetry,
+  updateEngineStatsOnFailure,
+  updateEngineStatsOnSuccess,
+  type EngineTelemetryMap,
+} from "../../src/lib/autoServer";
+import {
+  buildServerPingsFromTelemetry,
+  computeHealthStatus,
+} from "../../src/server/health";
 
 const ids = { malId: 1735, aniListId: 1735 };
 
@@ -166,4 +180,66 @@ test("when every source has been tried, there is nothing left to auto-play", () 
     failed: capable.map((server) => server.id),
   });
   assert.deepEqual(ranked, []);
+});
+
+test("pingServer never marks opaque no-cors responses as healthy", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = globalThis;
+  let seenMode: string | undefined;
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    seenMode = init?.mode;
+    return { type: "opaque", ok: false, status: 0 } as unknown as Response;
+  }) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    (globalThis as { window?: unknown }).window = originalWindow;
+  });
+
+  const status = await pingServer(STREAM_SERVERS[0], ids, 1, "sub");
+  assert.notEqual(seenMode, "no-cors");
+  assert.equal(status.ok, false);
+});
+
+test("rankServers, probeServers, and health reflect live EWMA telemetry without synthetic pings", async () => {
+  resetAutoServerTelemetry();
+  const now = Date.now();
+  const capable = availableServers(ids, 6, "sub");
+  const telemetry: EngineTelemetryMap = {
+    megaplay: updateEngineStatsOnFailure(
+      updateEngineStatsOnFailure(undefined, now - 2_000),
+      now - 1_000
+    ),
+    zoko: updateEngineStatsOnSuccess(
+      updateEngineStatsOnSuccess(undefined, 140, now - 4_000),
+      160,
+      now - 1_000
+    ),
+  };
+
+  const ranked = rankServers({ capable, health: [], telemetry, failed: [], now });
+  assert.equal(ranked[0].id, "zoko", "fast healthy EWMA engine leads");
+  assert.equal(
+    ranked.findIndex((s) => s.id === "megaplay") > ranked.findIndex((s) => s.id === "vidhawk"),
+    true,
+    "cooling-down EWMA engine sinks behind unmeasured engines"
+  );
+
+  recordAutoServerSuccess("zoko", 150, now);
+  recordAutoServerFailure("megaplay", now - 2_000);
+  recordAutoServerFailure("megaplay", now - 1_000);
+
+  const probed = await probeServers(ids, 6, "sub");
+  assert.equal(probed.find((row) => row.id === "zoko")?.ok, true);
+  assert.equal(probed.find((row) => row.id === "megaplay")?.ok, false);
+
+  const pings = buildServerPingsFromTelemetry(telemetry, now);
+  assert.equal(pings.find((p) => p.id === "zoko")?.ok, true);
+  assert.equal(pings.find((p) => p.id === "zoko")?.measured, true);
+  assert.equal(pings.find((p) => p.id === "megaplay")?.ok, false);
+  assert.equal(pings.find((p) => p.id === "vidhawk")?.measured, false);
+  assert.equal(computeHealthStatus(true, pings), "degraded");
+  assert.equal(computeHealthStatus(true, buildServerPingsFromTelemetry({}, now)), "online");
+  assert.equal(computeHealthStatus(false, pings), "offline");
+  resetAutoServerTelemetry();
 });

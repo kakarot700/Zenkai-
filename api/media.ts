@@ -12,15 +12,36 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
-import { applyCorsHeaders, handleCorsPreflight, isPublicHost, rateLimit } from "../src/server/guard.js";
+import {
+  applyCorsHeaders,
+  BYTE_CHARGE_FLUSH_THRESHOLD,
+  handleCorsPreflight,
+  isPublicHost,
+  mediaByteQuotaCharge,
+  mediaByteQuotaCheck,
+  mediaRequestQuota,
+} from "../src/server/guard.js";
+import {
+  createPlaylistRewriteTransformStream,
+  isPrivateIp128,
+  rewritePlaylistText,
+  stripTsJunkPrefixZeroCopy,
+} from "../src/server/mediaFastPath.js";
+import {
+  createHeaderTimeoutController,
+  DEFAULT_HEADER_TIMEOUT_MS,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  wrapResponseWithIdleTimeout,
+  type HeaderTimeoutHandle,
+} from "../src/server/streamTimeout.js";
 
 /**
  * Names that never leave the machine, whatever they resolve to. This is the
  * cheap half of the guard: it catches the obvious `localhost` and the literal
- * private ranges before DNS is ever asked.
+ * private ranges (including CGNAT 100.64.0.0/10) before DNS is ever asked.
  */
 const BLOCKED_HOST =
-  /^(localhost|.*\.localhost|127\.|0\.0\.0\.0|0\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/i;
+  /^(localhost|.*\.localhost|127\.|0\.0\.0\.0|0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/i;
 
 /**
  * Only HTML is refused: it is what error pages and single-page fallbacks are
@@ -30,8 +51,31 @@ const BLOCKED_HOST =
  */
 const BLOCKED_TYPE = /^(text\/html|application\/xhtml\+xml)/i;
 
-/** Playlists and keys are text; segments and files are anything readable. */
-const MAX_BYTES = 48 * 1024 * 1024;
+/** Streaming passthrough cap: lifted well past 24 MB so large segments and progressive media stream with zero full-body buffering. */
+export const MAX_BYTES = 256 * 1024 * 1024;
+
+/** Tighter cap for responses buffered in memory (playlists, JSON, fallback). */
+export const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+
+/** Small prefix read to detect disguised MPEG-TS/MP4 segments labelled as text/html. */
+const HTML_SNIFF_BYTES = 2048;
+
+/** Default per-attempt response-header timeout so hanging CDNs fail fast. */
+const DEFAULT_UPSTREAM_TIMEOUT_MS = DEFAULT_HEADER_TIMEOUT_MS;
+
+function readTimeoutEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Bounded exponential backoff + jitter for transient upstream 429 / 5xx responses. */
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_RETRY_BASE_MS = 200;
+const MAX_RETRY_BACKOFF_MS = 3_000;
+const DEFAULT_MAX_RETRY_AFTER_MS = 5_000;
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -70,7 +114,11 @@ export function targetUrl(raw: unknown): URL | null {
   if (BLOCKED_HOST.test(url.hostname)) return null;
   // A literal IP has no dot requirement; a name must look like a name.
   const literal = url.hostname.replace(/^\[|\]$/g, "");
-  if (!isIP(literal) && !url.hostname.includes(".")) return null;
+  if (isIP(literal)) {
+    if (isPrivateIp128(literal)) return null;
+    return url;
+  }
+  if (!url.hostname.includes(".")) return null;
   return url;
 }
 
@@ -118,57 +166,251 @@ const MAX_REDIRECTS = 5;
  * Walking the chain here means every address the connection is made to has
  * been resolved and approved, and a redirect to plain `http` is refused too.
  */
+function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function fetchRedirectSafe(
   target: URL,
-  init: { method?: string; headers: Record<string, string>; signal?: AbortSignal | null }
-): Promise<Response> {
-  let current = target;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    if (current.protocol !== "https:") throw new Error("A redirect left https.");
-    if (!BLOCKED_HOST.test(current.hostname) && !(await isPublicHost(current.hostname))) {
-      throw new Error("A redirect pointed somewhere private.");
-    }
-    const response = await fetch(current, {
-      method: init.method ?? "GET",
-      redirect: "manual",
-      headers: init.headers,
-      signal: init.signal ?? undefined,
-    });
-    if (response.status < 300 || response.status >= 400) return response;
-    const location = response.headers.get("location");
-    if (!location) return response;
-    try {
-      current = new URL(location, current);
-    } catch {
-      return response;
-    }
-    // Drain the redirect body so the socket is not held open.
-    await response.body?.cancel().catch(() => undefined);
+  init: {
+    method?: string;
+    headers: Record<string, string>;
+    signal?: AbortSignal | null;
+    headerTimeoutMs: number;
+    skipInitialHostCheck?: boolean;
   }
-  throw new Error("Too many redirects.");
+): Promise<{ response: Response; timeoutHandle: HeaderTimeoutHandle; finalUrl: URL }> {
+  const timeoutHandle = createHeaderTimeoutController(init.signal, init.headerTimeoutMs);
+  let current = target;
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (current.protocol !== "https:") throw new Error("A redirect left https.");
+      if (!(hop === 0 && init.skipInitialHostCheck)) {
+        if (BLOCKED_HOST.test(current.hostname) || !(await isPublicHost(current.hostname))) {
+          throw new Error("A redirect pointed somewhere private.");
+        }
+      }
+      const response = await fetch(current, {
+        method: init.method ?? "GET",
+        redirect: "manual",
+        headers: init.headers,
+        signal: timeoutHandle.controller.signal,
+      });
+      if (response.status < 300 || response.status >= 400) {
+        // Response headers arrived: clear header timeout so long active body
+        // transfers are governed only by caller cancellation + per-chunk idle timeout.
+        timeoutHandle.clearHeaderTimeout();
+        return { response, timeoutHandle, finalUrl: current };
+      }
+      const location = response.headers.get("location");
+      if (!location) {
+        timeoutHandle.clearHeaderTimeout();
+        return { response, timeoutHandle, finalUrl: current };
+      }
+      try {
+        current = new URL(location, current);
+      } catch {
+        timeoutHandle.clearHeaderTimeout();
+        return { response, timeoutHandle, finalUrl: current };
+      }
+      // Drain the redirect body so the socket is not held open.
+      await response.body?.cancel().catch(() => undefined);
+    }
+    throw new Error("Too many redirects.");
+  } catch (err) {
+    timeoutHandle.cleanup();
+    throw err;
+  }
+}
+
+export function parseRetryAfterMs(
+  raw: string | null,
+  maxMs = DEFAULT_MAX_RETRY_AFTER_MS,
+  now = Date.now()
+): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+    return Math.min(maxMs, seconds * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(maxMs, Math.max(0, dateMs - now));
+  }
+  return null;
+}
+
+function retryBackoffMs(
+  attempt: number,
+  response: Response,
+  baseMs: number,
+  maxRetryAfterMs: number
+): number {
+  if (response.status === 429) {
+    const retryAfter = parseRetryAfterMs(response.headers.get("retry-after"), maxRetryAfterMs);
+    if (retryAfter !== null) return Math.max(baseMs, retryAfter);
+  }
+  const exp = Math.min(MAX_RETRY_BACKOFF_MS, baseMs * 2 ** Math.max(0, attempt - 1));
+  return Math.round(exp * (0.75 + Math.random() * 0.5));
+}
+
+function withRangeHeaders(
+  base: Record<string, string>,
+  range?: string | null,
+  ifRange?: string | null
+): Record<string, string> {
+  if (!range && !ifRange) return base;
+  const merged = { ...base };
+  if (range) merged.range = range;
+  if (ifRange) merged["if-range"] = ifRange;
+  return merged;
+}
+
+function headerValue(req: IncomingMessage, name: string): string | null {
+  const raw = req.headers?.[name];
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  const trimmed = typeof first === "string" ? first.trim() : "";
+  return trimmed || null;
+}
+
+export async function fetchUpstreamWithFinalUrl(
+  target: URL,
+  init: {
+    method?: string;
+    signal?: AbortSignal | null;
+    timeoutMs?: number;
+    headerTimeoutMs?: number;
+    idleTimeoutMs?: number;
+    skipInitialHostCheck?: boolean;
+    range?: string | null;
+    ifRange?: string | null;
+    extraHeaders?: Record<string, string>;
+    maxRetries?: number;
+    retryBaseMs?: number;
+    maxRetryAfterMs?: number;
+  } = {}
+): Promise<{ response: Response; finalUrl: URL }> {
+  const method = init.method ?? "GET";
+  const headerTimeoutMs =
+    init.headerTimeoutMs ??
+    init.timeoutMs ??
+    readTimeoutEnv("MEDIA_HEADER_TIMEOUT_MS", DEFAULT_UPSTREAM_TIMEOUT_MS);
+  const idleTimeoutMs =
+    init.idleTimeoutMs ??
+    readTimeoutEnv("MEDIA_IDLE_TIMEOUT_MS", DEFAULT_STREAM_IDLE_TIMEOUT_MS);
+  const maxRetries = Math.max(0, init.maxRetries ?? DEFAULT_MAX_RETRIES);
+  const retryBaseMs = Math.max(1, init.retryBaseMs ?? DEFAULT_RETRY_BASE_MS);
+  const maxRetryAfterMs = Math.max(retryBaseMs, init.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS);
+
+  const finalize = (attempt: {
+    response: Response;
+    timeoutHandle: HeaderTimeoutHandle;
+    finalUrl: URL;
+  }): { response: Response; finalUrl: URL } => {
+    if (method === "HEAD" || !attempt.response.body) {
+      attempt.timeoutHandle.cleanup();
+      return { response: attempt.response, finalUrl: attempt.finalUrl };
+    }
+    const wrapped = wrapResponseWithIdleTimeout(attempt.response, {
+      idleTimeoutMs,
+      onTimeout: (err) => {
+        if (!attempt.timeoutHandle.controller.signal.aborted) {
+          attempt.timeoutHandle.controller.abort(err);
+        }
+      },
+      onComplete: () => {
+        attempt.timeoutHandle.cleanup();
+      },
+    });
+    return { response: wrapped, finalUrl: attempt.finalUrl };
+  };
+
+  const primaryHeaders = withRangeHeaders(
+    init.extraHeaders ? { ...upstreamHeaders(target), ...init.extraHeaders } : upstreamHeaders(target),
+    init.range,
+    init.ifRange
+  );
+  let activeHeaders = primaryHeaders;
+
+  let current = await fetchRedirectSafe(target, {
+    method,
+    headers: activeHeaders,
+    signal: init.signal,
+    headerTimeoutMs,
+    skipInitialHostCheck: init.skipInitialHostCheck,
+  });
+  if (current.response.ok) return finalize(current);
+
+  if (current.response.status === 401 || current.response.status === 403) {
+    current.timeoutHandle.cleanup();
+    await current.response.body?.cancel().catch(() => undefined);
+    try {
+      activeHeaders = withRangeHeaders(plainHeaders(), init.range, init.ifRange);
+      const plain = await fetchRedirectSafe(target, {
+        method,
+        headers: activeHeaders,
+        signal: init.signal,
+        headerTimeoutMs,
+        skipInitialHostCheck: init.skipInitialHostCheck,
+      });
+      if (plain.response.ok || !RETRYABLE_STATUSES.has(plain.response.status)) {
+        return finalize(plain);
+      }
+      current = plain;
+    } catch {
+      // The retry failed harder than the refusal did: report the refusal.
+      return finalize(current);
+    }
+  }
+
+  for (
+    let attempt = 1;
+    attempt <= maxRetries && RETRYABLE_STATUSES.has(current.response.status);
+    attempt += 1
+  ) {
+    const delayMs = retryBackoffMs(attempt, current.response, retryBaseMs, maxRetryAfterMs);
+    current.timeoutHandle.cleanup();
+    await current.response.body?.cancel().catch(() => undefined);
+    try {
+      await waitWithSignal(delayMs, init.signal);
+      current = await fetchRedirectSafe(target, {
+        method,
+        headers: activeHeaders,
+        signal: init.signal,
+        headerTimeoutMs,
+        skipInitialHostCheck: init.skipInitialHostCheck,
+      });
+      if (current.response.ok) return finalize(current);
+    } catch {
+      return finalize(current);
+    }
+  }
+
+  return finalize(current);
 }
 
 export async function fetchUpstream(
   target: URL,
-  init: { method?: string; signal?: AbortSignal | null } = {}
+  init: Parameters<typeof fetchUpstreamWithFinalUrl>[1] = {}
 ): Promise<Response> {
-  const method = init.method ?? "GET";
-  const first = await fetchRedirectSafe(target, {
-    method,
-    headers: upstreamHeaders(target),
-    signal: init.signal,
-  });
-  if (first.ok || (first.status !== 401 && first.status !== 403)) return first;
-  try {
-    return await fetchRedirectSafe(target, {
-      method,
-      headers: plainHeaders(),
-      signal: init.signal,
-    });
-  } catch {
-    // The retry failed harder than the refusal did: report the refusal.
-    return first;
-  }
+  const { response } = await fetchUpstreamWithFinalUrl(target, init);
+  return response;
 }
 
 /**
@@ -182,22 +424,7 @@ export async function fetchUpstream(
  * the CDN at all.
  */
 export function rewritePlaylist(text: string, base: URL): string {
-  const relay = (raw: string): string => {
-    const absolute = new URL(raw, base).toString();
-    return `/api/media?u=${encodeURIComponent(absolute)}`;
-  };
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return line;
-      if (trimmed.startsWith("#")) {
-        // #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA and friends carry URIs too.
-        return line.replace(/URI="([^"]+)"/g, (_match, uri: string) => `URI="${relay(uri)}"`);
-      }
-      return relay(trimmed);
-    })
-    .join("\n");
+  return rewritePlaylistText(text, base);
 }
 
 const looksLikePlaylist = (type: string, target: URL, body: ArrayBuffer): boolean => {
@@ -228,6 +455,174 @@ export function disguisedMediaType(body: ArrayBuffer): "video/mp2t" | "video/mp4
   return null;
 }
 
+function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0];
+  const merged = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function parseContentLength(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+async function readPrefix(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  minBytes: number,
+  maxBytes: number
+): Promise<{ prefix: Uint8Array | null; done: boolean; overflow: boolean }> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total < minBytes) {
+    const { done, value } = await reader.read();
+    if (done) return { prefix: concatChunks(chunks, total), done: true, overflow: false };
+    if (!value || !value.byteLength) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return { prefix: null, done: false, overflow: true };
+    }
+    chunks.push(value);
+  }
+  return { prefix: concatChunks(chunks, total), done: false, overflow: false };
+}
+
+async function readBoundedReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  maxBytes: number,
+  initial?: Uint8Array
+): Promise<Uint8Array | null> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (initial && initial.byteLength) {
+    if (initial.byteLength > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(initial);
+    total = initial.byteLength;
+  }
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return concatChunks(chunks, total);
+    if (!value || !value.byteLength) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
+async function streamReaderToResponse(
+  res: ServerResponse,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  maxBytes: number,
+  initialChunk?: Uint8Array,
+  onBytes?: (delta: number) => Promise<boolean>
+): Promise<void> {
+  let streamed = 0;
+  let pendingCharge = 0;
+  let clientClosed = false;
+  let abortedByError = false;
+  const onClose = () => {
+    clientClosed = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  if (typeof res.on === "function") res.on("close", onClose);
+
+  const flushCharge = async (force: boolean): Promise<boolean> => {
+    if (!onBytes || pendingCharge <= 0) return true;
+    if (!force && pendingCharge < BYTE_CHARGE_FLUSH_THRESHOLD) return true;
+    const delta = pendingCharge;
+    pendingCharge = 0;
+    const allowed = await onBytes(delta);
+    if (!allowed) {
+      abortedByError = true;
+      await reader.cancel().catch(() => undefined);
+      if (typeof res.destroy === "function") {
+        res.destroy(new Error("Media relay byte budget exceeded."));
+      }
+      return false;
+    }
+    return true;
+  };
+
+  const writeChunk = async (chunk: Uint8Array): Promise<boolean> => {
+    streamed += chunk.byteLength;
+    if (streamed > maxBytes) {
+      abortedByError = true;
+      await reader.cancel().catch(() => undefined);
+      if (typeof res.destroy === "function") {
+        res.destroy(new Error("Stream exceeded maximum relay size."));
+      }
+      return false;
+    }
+    pendingCharge += chunk.byteLength;
+    if (!(await flushCharge(false))) return false;
+    if (!res.write(chunk) && !clientClosed && typeof res.once === "function") {
+      await new Promise<void>((resolve) => {
+        res.once("drain", resolve);
+        res.once("close", resolve);
+      });
+    }
+    return true;
+  };
+
+  try {
+    if (initialChunk && initialChunk.byteLength) {
+      if (!(await writeChunk(initialChunk))) return;
+    }
+    for (;;) {
+      if (clientClosed) break;
+      const { done, value } = await reader.read();
+      if (done || clientClosed) break;
+      if (!value || !value.byteLength) continue;
+      if (!(await writeChunk(value))) return;
+    }
+    if (!clientClosed && !abortedByError) {
+      if (!(await flushCharge(true))) return;
+    }
+  } catch (err) {
+    abortedByError = true;
+    await reader.cancel().catch(() => undefined);
+    if (typeof res.destroy === "function") {
+      res.destroy(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    throw err;
+  } finally {
+    if (pendingCharge > 0 && onBytes && !abortedByError) {
+      const remainingDelta = pendingCharge;
+      pendingCharge = 0;
+      await onBytes(remainingDelta).catch(() => undefined);
+    }
+    if (typeof res.off === "function") res.off("close", onClose);
+  }
+  if (!clientClosed && !abortedByError) res.end();
+}
+
+function sendRateLimited(
+  res: ServerResponse,
+  retryAfterSeconds: number,
+  message: string
+): void {
+  res.statusCode = 429;
+  res.setHeader("retry-after", String(Math.max(1, retryAfterSeconds)));
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("content-type", "text/plain; charset=utf-8");
+  res.end(message);
+}
+
 async function serveMedia(req: IncomingMessage, res: ServerResponse) {
   if (handleCorsPreflight(req, res, "GET, HEAD, OPTIONS")) return;
   applyCorsHeaders(req, res);
@@ -243,19 +638,32 @@ async function serveMedia(req: IncomingMessage, res: ServerResponse) {
   const requested = new URL(req.url ?? "/", "https://local.invalid");
   const target = targetUrl(requested.searchParams.get("u"));
   const rewrite = requested.searchParams.get("pl") === "1";
+  const stripJunkPrefix = requested.searchParams.get("strip") === "1";
   if (!target) {
     res.statusCode = 400;
     res.end("A single absolute https URL is required.");
     return;
   }
 
-  const budget = rateLimit(req);
+  const budget = await mediaRequestQuota(req);
   res.setHeader("x-ratelimit-remaining", String(budget.remaining));
   if (!budget.allowed) {
-    res.statusCode = 429;
-    res.setHeader("retry-after", String(budget.retryAfterSeconds));
-    res.setHeader("content-type", "text/plain; charset=utf-8");
-    res.end("Too many relay requests from this client; slow down.");
+    sendRateLimited(
+      res,
+      budget.retryAfterSeconds,
+      "Too many relay requests from this client; slow down."
+    );
+    return;
+  }
+
+  const preByteBudget = await mediaByteQuotaCheck(req, 1);
+  res.setHeader("x-ratelimit-bytes-remaining", String(preByteBudget.remaining));
+  if (!preByteBudget.allowed) {
+    sendRateLimited(
+      res,
+      preByteBudget.retryAfterSeconds,
+      "Media relay bandwidth quota exceeded for this client; retry shortly."
+    );
     return;
   }
 
@@ -265,10 +673,34 @@ async function serveMedia(req: IncomingMessage, res: ServerResponse) {
     return;
   }
 
+  const range = headerValue(req, "range");
+  const ifRange = headerValue(req, "if-range");
+
+  const clientAbort = new AbortController();
+  const onClientClose = () => {
+    if (!res.writableEnded && !clientAbort.signal.aborted) {
+      clientAbort.abort(new Error("Client disconnected"));
+    }
+  };
+  if (typeof req.on === "function") req.on("close", onClientClose);
+  if (typeof res.on === "function") res.on("close", onClientClose);
+
   let upstream: Response;
+  let finalUrl: URL;
   try {
-    upstream = await fetchUpstream(target, { method: req.method });
+    const fetched = await fetchUpstreamWithFinalUrl(target, {
+      method: req.method,
+      signal: clientAbort.signal,
+      skipInitialHostCheck: true,
+      range,
+      ifRange,
+    });
+    upstream = fetched.response;
+    finalUrl = fetched.finalUrl;
   } catch (error) {
+    if (typeof req.off === "function") req.off("close", onClientClose);
+    if (typeof res.off === "function") res.off("close", onClientClose);
+    if (clientAbort.signal.aborted) return;
     res.statusCode = 502;
     res.end(`Upstream failed: ${error instanceof Error ? error.message : "unknown"}`);
     return;
@@ -276,19 +708,85 @@ async function serveMedia(req: IncomingMessage, res: ServerResponse) {
 
   let type = upstream.headers.get("content-type") ?? "application/octet-stream";
   if (!upstream.ok) {
+    await upstream.body?.cancel().catch(() => undefined);
     res.statusCode = upstream.status;
     res.setHeader("content-type", "text/plain; charset=utf-8");
     res.end(`Upstream refused (${upstream.status} ${type}).`);
     return;
   }
 
+  const status = upstream.status === 206 ? 206 : 200;
+  const contentRange = upstream.headers.get("content-range");
+  const acceptRanges = upstream.headers.get("accept-ranges");
+  const applyRangeResponseHeaders = () => {
+    if (contentRange) res.setHeader("content-range", contentRange);
+    if (acceptRanges) res.setHeader("accept-ranges", acceptRanges);
+  };
+
   const isHtml = BLOCKED_TYPE.test(type);
-  const isVolatile = /mpegurl|json/i.test(type) || /\.m3u8?$/i.test(target.pathname);
-  const declaredLen = Number(upstream.headers.get("content-length") ?? "0");
-  if (declaredLen > MAX_BYTES) {
+  const isVolatile = /mpegurl|json/i.test(type) || /\.m3u8?$/i.test(finalUrl.pathname);
+  const isPartialOrRange = status === 206 || Boolean(range) || Boolean(contentRange);
+  const cacheControl =
+    isVolatile || isPartialOrRange ? "no-store" : "public, max-age=3600, s-maxage=3600";
+
+  const declaredLen = parseContentLength(upstream.headers.get("content-length"));
+  if (declaredLen !== null && declaredLen > MAX_BYTES) {
     await upstream.body?.cancel().catch(() => undefined);
     res.statusCode = 413;
     res.end("That file is too large to relay in one piece.");
+    return;
+  }
+
+  if (req.method !== "HEAD" && declaredLen !== null && declaredLen > 0) {
+    const lenBudget = await mediaByteQuotaCheck(req, declaredLen);
+    res.setHeader("x-ratelimit-bytes-remaining", String(lenBudget.remaining));
+    if (!lenBudget.allowed) {
+      await upstream.body?.cancel().catch(() => undefined);
+      sendRateLimited(
+        res,
+        lenBudget.retryAfterSeconds,
+        "Media relay bandwidth quota exceeded for this client; retry shortly."
+      );
+      return;
+    }
+  }
+
+  const chargeStreamDelta = async (delta: number): Promise<boolean> => {
+    const charged = await mediaByteQuotaCharge(req, delta);
+    return charged.allowed;
+  };
+
+  // Streaming TransformStream playlist rewriter: rewrite .m3u8 lines on the fly
+  // for both known-length and chunked (declaredLen === null) playlists.
+  const isStreamablePlaylist =
+    req.method === "GET" &&
+    rewrite &&
+    !isHtml &&
+    (declaredLen === null || declaredLen <= MAX_BUFFERED_BYTES) &&
+    (/mpegurl/i.test(type) || /\.m3u8?$/i.test(finalUrl.pathname)) &&
+    Boolean(upstream.body) &&
+    typeof res.write === "function";
+
+  if (isStreamablePlaylist && upstream.body) {
+    if (declaredLen !== null && declaredLen > MAX_BUFFERED_BYTES) {
+      await upstream.body.cancel().catch(() => undefined);
+      res.statusCode = 413;
+      res.end("That file is too large to relay in one piece.");
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/vnd.apple.mpegurl; charset=utf-8");
+    res.setHeader("cache-control", "no-store");
+    const rewrittenStream = upstream.body.pipeThrough(
+      createPlaylistRewriteTransformStream(finalUrl)
+    );
+    await streamReaderToResponse(
+      res,
+      rewrittenStream.getReader(),
+      MAX_BUFFERED_BYTES,
+      undefined,
+      chargeStreamDelta
+    );
     return;
   }
 
@@ -304,50 +802,195 @@ async function serveMedia(req: IncomingMessage, res: ServerResponse) {
     typeof res.write === "function";
 
   if (canStream && upstream.body) {
-    res.statusCode = 200;
-    res.setHeader("content-type", type);
-    if (declaredLen > 0) res.setHeader("content-length", String(declaredLen));
-    res.setHeader("cache-control", "public, max-age=3600, s-maxage=3600");
-
-    const reader = upstream.body.getReader();
-    let streamed = 0;
-    let clientClosed = false;
-    const onClose = () => {
-      clientClosed = true;
-      void reader.cancel().catch(() => undefined);
-    };
-    if (typeof res.on === "function") res.on("close", onClose);
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done || clientClosed) break;
-        if (!value || !value.byteLength) continue;
-        streamed += value.byteLength;
-        if (streamed > MAX_BYTES) {
-          await reader.cancel().catch(() => undefined);
-          res.destroy(new Error("Stream exceeded maximum relay size."));
-          return;
-        }
-        if (!res.write(value) && !clientClosed && typeof res.once === "function") {
-          await new Promise<void>((resolve) => {
-            res.once("drain", resolve);
-            res.once("close", resolve);
-          });
-        }
+    if (stripJunkPrefix) {
+      const reader = upstream.body.getReader();
+      const { prefix, done, overflow } = await readPrefix(reader, HTML_SNIFF_BYTES, MAX_BYTES);
+      if (overflow || !prefix) {
+        res.statusCode = 413;
+        res.end("That file is too large to relay in one piece.");
+        return;
       }
-    } finally {
-      if (typeof res.off === "function") res.off("close", onClose);
+      const cleanedPrefix = stripTsJunkPrefixZeroCopy(prefix);
+      const strippedBytes = prefix.byteLength - cleanedPrefix.byteLength;
+      const effectiveDeclaredLen =
+        declaredLen !== null && declaredLen >= strippedBytes
+          ? declaredLen - strippedBytes
+          : declaredLen;
+      res.statusCode = status;
+      res.setHeader("content-type", strippedBytes > 0 ? "video/mp2t" : type);
+      applyRangeResponseHeaders();
+      if (effectiveDeclaredLen !== null && effectiveDeclaredLen >= 0) {
+        res.setHeader("content-length", String(effectiveDeclaredLen));
+      }
+      res.setHeader("cache-control", cacheControl);
+      if (done) {
+        if (cleanedPrefix.byteLength > 0) {
+          await chargeStreamDelta(cleanedPrefix.byteLength);
+        }
+        res.end(
+          Buffer.from(
+            cleanedPrefix.buffer,
+            cleanedPrefix.byteOffset,
+            cleanedPrefix.byteLength
+          )
+        );
+        return;
+      }
+      await streamReaderToResponse(res, reader, MAX_BYTES, cleanedPrefix, chargeStreamDelta);
+      return;
     }
-    if (!clientClosed) res.end();
+
+    res.statusCode = status;
+    res.setHeader("content-type", type);
+    applyRangeResponseHeaders();
+    if (declaredLen !== null && declaredLen >= 0) res.setHeader("content-length", String(declaredLen));
+    res.setHeader("cache-control", cacheControl);
+    await streamReaderToResponse(
+      res,
+      upstream.body.getReader(),
+      MAX_BYTES,
+      undefined,
+      chargeStreamDelta
+    );
     return;
   }
 
-  const body = req.method === "HEAD" ? null : await upstream.arrayBuffer();
-  if (body && body.byteLength > MAX_BYTES) {
+  // Disguised HTML media fast path: inspect only a small prefix before streaming
+  // instead of buffering the entire segment into memory.
+  if (isHtml && req.method === "GET" && !rewrite && upstream.body) {
+    const canStreamDisguised = typeof res.write === "function";
+    const cap = canStreamDisguised ? MAX_BYTES : MAX_BUFFERED_BYTES;
+    if (declaredLen !== null && declaredLen > cap) {
+      await upstream.body.cancel().catch(() => undefined);
+      res.statusCode = 413;
+      res.end("That file is too large to relay in one piece.");
+      return;
+    }
+    const reader = upstream.body.getReader();
+    const { prefix, done, overflow } = await readPrefix(reader, HTML_SNIFF_BYTES, cap);
+    if (overflow || !prefix) {
+      res.statusCode = 413;
+      res.end("That file is too large to relay in one piece.");
+      return;
+    }
+    const prefixBuf = prefix.buffer.slice(
+      prefix.byteOffset,
+      prefix.byteOffset + prefix.byteLength
+    ) as ArrayBuffer;
+    const mediaType = disguisedMediaType(prefixBuf);
+    if (!mediaType) {
+      await reader.cancel().catch(() => undefined);
+      res.statusCode = 415;
+      res.setHeader("content-type", "text/plain; charset=utf-8");
+      res.end(`Upstream returned a page (${upstream.status} ${type}).`);
+      return;
+    }
+
+    const cleanedPrefix =
+      stripJunkPrefix && mediaType === "video/mp2t" ? stripTsJunkPrefixZeroCopy(prefix) : prefix;
+    const strippedBytes = prefix.byteLength - cleanedPrefix.byteLength;
+    const effectiveDeclaredLen =
+      declaredLen !== null && declaredLen >= strippedBytes
+        ? declaredLen - strippedBytes
+        : declaredLen;
+
+    if (canStreamDisguised) {
+      if (done) {
+        const charged = await mediaByteQuotaCharge(req, cleanedPrefix.byteLength);
+        res.setHeader("x-ratelimit-bytes-remaining", String(charged.remaining));
+        if (!charged.allowed) {
+          sendRateLimited(
+            res,
+            charged.retryAfterSeconds,
+            "Media relay bandwidth quota exceeded for this client; retry shortly."
+          );
+          return;
+        }
+        res.statusCode = status;
+        res.setHeader("content-type", mediaType);
+        applyRangeResponseHeaders();
+        if (effectiveDeclaredLen !== null && effectiveDeclaredLen >= 0) {
+          res.setHeader("content-length", String(effectiveDeclaredLen));
+        }
+        res.setHeader("cache-control", cacheControl);
+        res.end(
+          Buffer.from(
+            cleanedPrefix.buffer,
+            cleanedPrefix.byteOffset,
+            cleanedPrefix.byteLength
+          )
+        );
+        return;
+      }
+      res.statusCode = status;
+      res.setHeader("content-type", mediaType);
+      applyRangeResponseHeaders();
+      if (effectiveDeclaredLen !== null && effectiveDeclaredLen >= 0) {
+        res.setHeader("content-length", String(effectiveDeclaredLen));
+      }
+      res.setHeader("cache-control", cacheControl);
+      await streamReaderToResponse(res, reader, MAX_BYTES, cleanedPrefix, chargeStreamDelta);
+      return;
+    }
+
+    const full = done ? cleanedPrefix : await readBoundedReader(reader, MAX_BUFFERED_BYTES, cleanedPrefix);
+    if (!full) {
+      res.statusCode = 413;
+      res.end("That file is too large to relay in one piece.");
+      return;
+    }
+    const charged = await mediaByteQuotaCharge(req, full.byteLength);
+    res.setHeader("x-ratelimit-bytes-remaining", String(charged.remaining));
+    if (!charged.allowed) {
+      sendRateLimited(
+        res,
+        charged.retryAfterSeconds,
+        "Media relay bandwidth quota exceeded for this client; retry shortly."
+      );
+      return;
+    }
+    res.statusCode = status;
+    res.setHeader("content-type", mediaType);
+    applyRangeResponseHeaders();
+    res.setHeader("content-length", String(full.byteLength));
+    res.setHeader("cache-control", cacheControl);
+    res.end(Buffer.from(full));
+    return;
+  }
+
+  if (req.method !== "HEAD" && declaredLen !== null && declaredLen > MAX_BUFFERED_BYTES) {
+    await upstream.body?.cancel().catch(() => undefined);
     res.statusCode = 413;
     res.end("That file is too large to relay in one piece.");
     return;
   }
+
+  let bodyBytes: Uint8Array | null = null;
+  if (req.method !== "HEAD") {
+    if (upstream.body) {
+      bodyBytes = await readBoundedReader(upstream.body.getReader(), MAX_BUFFERED_BYTES);
+      if (!bodyBytes) {
+        res.statusCode = 413;
+        res.end("That file is too large to relay in one piece.");
+        return;
+      }
+    } else {
+      const buf = await upstream.arrayBuffer();
+      if (buf.byteLength > MAX_BUFFERED_BYTES) {
+        res.statusCode = 413;
+        res.end("That file is too large to relay in one piece.");
+        return;
+      }
+      bodyBytes = new Uint8Array(buf);
+    }
+  }
+
+  const body = bodyBytes
+    ? (bodyBytes.buffer.slice(
+        bodyBytes.byteOffset,
+        bodyBytes.byteOffset + bodyBytes.byteLength
+      ) as ArrayBuffer)
+    : null;
 
   if (isHtml) {
     const mediaType = body ? disguisedMediaType(body) : null;
@@ -360,8 +1003,21 @@ async function serveMedia(req: IncomingMessage, res: ServerResponse) {
     type = mediaType;
   }
 
-  if (rewrite && body && looksLikePlaylist(type, target, body)) {
-    const text = rewritePlaylist(new TextDecoder().decode(body), target);
+  if (bodyBytes && bodyBytes.byteLength > 0) {
+    const charged = await mediaByteQuotaCharge(req, bodyBytes.byteLength);
+    res.setHeader("x-ratelimit-bytes-remaining", String(charged.remaining));
+    if (!charged.allowed) {
+      sendRateLimited(
+        res,
+        charged.retryAfterSeconds,
+        "Media relay bandwidth quota exceeded for this client; retry shortly."
+      );
+      return;
+    }
+  }
+
+  if (rewrite && body && looksLikePlaylist(type, finalUrl, body)) {
+    const text = rewritePlaylist(new TextDecoder().decode(body), finalUrl);
     res.statusCode = 200;
     res.setHeader("content-type", "application/vnd.apple.mpegurl; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -369,11 +1025,16 @@ async function serveMedia(req: IncomingMessage, res: ServerResponse) {
     return;
   }
 
-  res.statusCode = 200;
+  res.statusCode = status;
   res.setHeader("content-type", type);
-  if (body) res.setHeader("content-length", String(body.byteLength));
-  res.setHeader("cache-control", isVolatile ? "no-store" : "public, max-age=3600, s-maxage=3600");
-  res.end(body ? Buffer.from(body) : undefined);
+  applyRangeResponseHeaders();
+  if (bodyBytes) {
+    res.setHeader("content-length", String(bodyBytes.byteLength));
+  } else if (declaredLen !== null && declaredLen >= 0) {
+    res.setHeader("content-length", String(declaredLen));
+  }
+  res.setHeader("cache-control", cacheControl);
+  res.end(bodyBytes ? Buffer.from(bodyBytes) : undefined);
 }
 
 /**

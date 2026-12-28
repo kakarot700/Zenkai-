@@ -42,7 +42,11 @@ test("isUpdateAvailable prefers versionCode and falls back to versionName", () =
   );
 });
 
-test("isSafeApkDownloadUrl allows both official Zenkai domains and blocks other hosts", () => {
+test("isSafeApkDownloadUrl allows official Zenkai and legacy domains and blocks other hosts", () => {
+  assert.equal(
+    isSafeApkDownloadUrl("https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk"),
+    true
+  );
   assert.equal(
     isSafeApkDownloadUrl("https://zenkai.devs.surf/api/android-release?download=1"),
     true
@@ -70,16 +74,16 @@ test("isSafeApkDownloadUrl allows both official Zenkai domains and blocks other 
 
 test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", () => {
   const safe = parseReleaseManifest({
-    versionName: "v1.4.2",
-    versionCode: 9,
-    apkFileName: "zenkai-1.4.2.apk",
-    apkUrl: "https://zenkai-roan.vercel.app/downloads/zenkai-1.4.2.apk",
+    versionName: "v2.0.0",
+    versionCode: 10,
+    apkFileName: "zenkai-2.0.0.apk",
+    apkUrl: "https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk",
     sizeBytes: 15_728_640,
     source: "manifest",
   });
-  assert.equal(safe.versionName, "1.4.2");
-  assert.equal(safe.versionCode, 9);
-  assert.equal(safe.apkFileName, "zenkai-1.4.2.apk");
+  assert.equal(safe.versionName, "2.0.0");
+  assert.equal(safe.versionCode, 10);
+  assert.equal(safe.apkFileName, "zenkai-2.0.0.apk");
   assert.equal(formatApkSize(safe.sizeBytes), "15.0 MB");
   assert.equal(getOneClickApkDownloadUrl(safe, false), "/api/android-release?download=1");
   assert.equal(getOneClickApkDownloadUrl(safe, true), safe.apkUrl);
@@ -91,34 +95,37 @@ test("parseReleaseManifest sanitizes untrusted URLs and normalizes metadata", ()
   });
   assert.equal(
     untrusted.apkUrl,
-    "https://zenkai.devs.surf/api/android-release?download=1"
+    "https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk"
   );
-  assert.equal(untrusted.apkFileName, "zenkai-1.4.1.apk");
+  assert.equal(untrusted.apkFileName, "zenkai-2.0.0.apk");
 });
 
-test("the prepared Android build is newer than the last published fallback", () => {
-  assert.equal(BUNDLED_ANDROID_VERSION.versionName, "1.4.2");
-  assert.equal(BUNDLED_ANDROID_VERSION.versionCode, 9);
+test("the bundled Android build matches the Zenkai 2.0.0 identity and detects newer releases", () => {
+  assert.equal(BUNDLED_ANDROID_VERSION.versionName, "2.0.0");
+  assert.equal(BUNDLED_ANDROID_VERSION.versionCode, 10);
   assert.equal(BUNDLED_ANDROID_VERSION.packageName, "app.otaku.anime");
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.4.1");
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 8);
-  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.4.1.apk");
-  assert.equal(isUpdateAvailable(FALLBACK_ANDROID_RELEASE, BUNDLED_ANDROID_VERSION), true);
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "2.0.0");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 10);
+  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-2.0.0.apk");
   assert.equal(isUpdateAvailable(BUNDLED_ANDROID_VERSION, FALLBACK_ANDROID_RELEASE), false);
+  assert.equal(
+    isUpdateAvailable(BUNDLED_ANDROID_VERSION, { versionCode: 11, versionName: "2.0.1" }),
+    true
+  );
 });
 
 test("official APKs are hosted on Zenkai, not on GitHub", () => {
   assert.equal(
     FALLBACK_ANDROID_RELEASE.apkUrl,
-    "https://zenkai.devs.surf/api/android-release?download=1"
+    "https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk"
   );
   assert.equal(
     FALLBACK_ANDROID_RELEASE.releasePageUrl,
     "https://zenkai.devs.surf"
   );
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "1.4.1");
-  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 8);
-  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-1.4.1.apk");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionName, "2.0.0");
+  assert.equal(FALLBACK_ANDROID_RELEASE.versionCode, 10);
+  assert.equal(FALLBACK_ANDROID_RELEASE.apkFileName, "zenkai-2.0.0.apk");
   assert.equal(
     isSafeApkDownloadUrl("https://zenkai.devs.surf/api/android-release?download=1"),
     true

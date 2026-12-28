@@ -83,3 +83,11 @@ test("a cross-origin caller gets an Origin-aware reply, not a wildcard", () => {
   assert.notEqual(answer.headers["access-control-allow-origin"], "https://evil.test");
   assert.match(answer.headers.vary, /Origin/);
 });
+
+test("rate limit defaults to the enforced 960 requests per minute when RELAY_RATE_LIMIT is unset", () => {
+  if (!process.env.RELAY_RATE_LIMIT) {
+    const body = JSON.parse(call("GET", { host: "otaku.test" }).body);
+    assert.equal(body.checks.rateLimit.ok, true);
+    assert.equal(body.checks.rateLimit.perMinute, 960);
+  }
+});

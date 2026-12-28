@@ -5,6 +5,19 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { viteSingleFile } from "vite-plugin-singlefile";
+import { webviewCompatPostcss } from "./scripts/postcss-webview-compat";
+
+/**
+ * Matches `android.minWebViewVersion` in `capacitor.config.ts` so the web and
+ * Android APK bundles never emit JS/CSS syntax above the verified WebView floor.
+ */
+export const ANDROID_MIN_WEBVIEW_VERSION = 64;
+export const BUILD_TARGETS = [
+  `chrome${ANDROID_MIN_WEBVIEW_VERSION}`,
+  "edge79",
+  "firefox68",
+  "safari13",
+];
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,13 +41,7 @@ const singleFile = process.env.SINGLE_FILE === "1";
 
 const pwaPlugin = VitePWA({
   registerType: "autoUpdate",
-  includeAssets: [
-    "apple-touch-icon.png",
-    "icon-192.png",
-    "icon-512.png",
-    "icon-maskable-512.png",
-    "og.png",
-  ],
+  includeManifestIcons: false,
   manifest: {
     id: "/",
     name: "Zenkai — Stream Anime",
@@ -100,11 +107,66 @@ const pwaPlugin = VitePWA({
     ],
   },
   workbox: {
-    maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-    globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2,vtt}"],
+    maximumFileSizeToCacheInBytes: 1.5 * 1024 * 1024,
+    globPatterns: [
+      "index.html",
+      "assets/index-*.{js,css}",
+      "assets/vendor-*.js",
+      "**/*.svg",
+      "icon-192.png",
+      "apple-touch-icon.png",
+    ],
+    globIgnores: [
+      "**/node_modules/**/*",
+      "sw.js",
+      "workbox-*.js",
+      "assets/hls-*.js",
+      "assets/mux-*.js",
+      "assets/remuxWorker-*.js",
+      "assets/assRenderer-*.js",
+      "assets/jassub*.js",
+      "assets/*.wasm",
+      "assets/*.woff2",
+      "weights/*.z4kw.bin",
+      "og.png",
+      "icon-512.png",
+      "icon-maskable-512.png",
+      "logos/icon-obsidian.png",
+    ],
+    importScripts: ["/sw-download.js"],
     navigateFallback: "index.html",
-    navigateFallbackDenylist: [/^\/api\//],
+    navigateFallbackDenylist: [/^\/api\//, /^\/sw-download\//],
     runtimeCaching: [
+      {
+        urlPattern: ({ sameOrigin, url }) =>
+          sameOrigin && /^\/weights\/.+\.z4kw\.bin$/.test(url.pathname),
+        handler: "CacheFirst",
+        options: {
+          cacheName: "hyperres-weights-cache",
+          expiration: {
+            maxEntries: 16,
+            maxAgeSeconds: 60 * 60 * 24 * 90,
+          },
+          cacheableResponse: {
+            statuses: [200],
+          },
+        },
+      },
+      {
+        urlPattern: ({ sameOrigin, url }) =>
+          sameOrigin && /^\/assets\/.+\.(?:js|css)$/.test(url.pathname),
+        handler: "CacheFirst",
+        options: {
+          cacheName: "lazy-js-chunks-cache",
+          expiration: {
+            maxEntries: 50,
+            maxAgeSeconds: 60 * 60 * 24 * 30,
+          },
+          cacheableResponse: {
+            statuses: [200],
+          },
+        },
+      },
       {
         urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
         handler: "CacheFirst",
@@ -115,7 +177,7 @@ const pwaPlugin = VitePWA({
             maxAgeSeconds: 60 * 60 * 24 * 365,
           },
           cacheableResponse: {
-            statuses: [0, 200],
+            statuses: [200],
           },
         },
       },
@@ -129,7 +191,7 @@ const pwaPlugin = VitePWA({
             maxAgeSeconds: 60 * 60 * 24 * 365,
           },
           cacheableResponse: {
-            statuses: [0, 200],
+            statuses: [200],
           },
         },
       },
@@ -143,7 +205,7 @@ const pwaPlugin = VitePWA({
             maxAgeSeconds: 60 * 60 * 24 * 7,
           },
           cacheableResponse: {
-            statuses: [0, 200],
+            statuses: [200],
           },
         },
       },
@@ -161,8 +223,14 @@ const LOCAL_API_ROUTES: Record<string, string> = {
   "/api/health": "/api/health.ts",
   "/api/episode": "/api/episode.ts",
   "/api/themes": "/api/themes.ts",
-  "/api/theme-download": "/api/theme-download.ts",
+  "/api/theme-download": "/api/themes.ts",
   "/api/android-release": "/api/android-release.ts",
+  "/api/oauth-anilist": "/api/oauth.ts",
+  "/api/oauth-mal": "/api/oauth.ts",
+  "/api/translate-frame": "/api/translate.ts",
+  "/api/translate-subtitles": "/api/translate.ts",
+  "/api/dict/jisho": "/api/util.ts",
+  "/api/discussion": "/api/util.ts",
 };
 
 const localApiDevPlugin = () => ({
@@ -211,10 +279,17 @@ export default defineConfig({
     tailwindcss(),
     ...(singleFile ? [viteSingleFile()] : [pwaPlugin]),
   ],
+  css: {
+    postcss: {
+      plugins: [webviewCompatPostcss()],
+    },
+  },
   worker: {
     format: "es",
   },
   build: {
+    target: BUILD_TARGETS,
+    cssTarget: BUILD_TARGETS,
     // Images as files, not base64 blobs inside JS or HTML.
     assetsInlineLimit: 2048,
     // A phone with a slow link benefits from parallel bytes.
@@ -222,9 +297,28 @@ export default defineConfig({
     chunkSizeWarningLimit: 750,
     minify: "terser",
     terserOptions: {
+      ecma: 2018,
       compress: { passes: 2, drop_debugger: true },
       format: { comments: false },
     },
+    ...(!singleFile
+      ? {
+          rollupOptions: {
+            output: {
+              manualChunks(id) {
+                if (!id.includes("node_modules")) return undefined;
+                if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+                  return "vendor-react";
+                }
+                if (/node_modules[\\/](react-router|react-router-dom)[\\/]/.test(id)) {
+                  return "vendor-router";
+                }
+                return undefined;
+              },
+            },
+          },
+        }
+      : {}),
   },
   optimizeDeps: {
     include: ["hls.js"],

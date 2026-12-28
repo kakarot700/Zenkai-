@@ -5,7 +5,7 @@ import { Capacitor } from "@capacitor/core";
 import { Link } from "react-router-dom";
 import { BsArrowLeft, BsCheckCircleFill, BsEnvelope, BsLock, BsPerson } from "react-icons/bs";
 import useAuthStore from "@/hooks/useAuthStore";
-import { getAuthRedirectUrl, isSupabaseConfigured, supabase } from "@/lib/supabaseClient";
+import { getAuthRedirectUrl, getSupabaseClient, isSupabaseConfigured } from "@/lib/supabaseClient";
 
 type AuthMode = "sign-in" | "sign-up" | "reset" | "magic-link";
 
@@ -25,31 +25,41 @@ export default function AccountPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!user || !supabase) return;
+    if (!user || !isSupabaseConfigured) return;
     let active = true;
     const fallback = typeof user.user_metadata?.display_name === "string"
       ? user.user_metadata.display_name
       : "";
     setDisplayName(fallback);
-    void supabase.from("zenkai_profiles")
-      .select("display_name")
-      .eq("id", user.id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (active && data?.display_name) setDisplayName(data.display_name);
+    void getSupabaseClient()
+      .then((client) => {
+        if (!active || !client) return undefined;
+        return client
+          .from("zenkai_profiles")
+          .select("display_name")
+          .eq("id", user.id)
+          .maybeSingle();
+      })
+      .then((result) => {
+        if (active && result?.data?.display_name) setDisplayName(result.data.display_name);
+      })
+      .catch(() => {
+        // Keep the user_metadata fallback when the profile lookup or client chunk fails.
       });
     return () => { active = false; };
   }, [user]);
 
   const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!supabase) return;
+    if (!isSupabaseConfigured) return;
     setLoading(true);
     setMessage("");
     setError("");
     try {
+      const client = await getSupabaseClient();
+      if (!client) return;
       if (mode === "magic-link") {
-        const { error: magicError } = await supabase.auth.signInWithOtp({
+        const { error: magicError } = await client.auth.signInWithOtp({
           email: email.trim().toLowerCase(),
           options: {
             shouldCreateUser: false,
@@ -62,7 +72,7 @@ export default function AccountPage() {
       }
 
       if (mode === "reset") {
-        const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        const { error: resetError } = await client.auth.resetPasswordForEmail(email.trim(), {
           redirectTo: getAuthRedirectUrl("recovery"),
         });
         if (resetError) throw resetError;
@@ -72,7 +82,7 @@ export default function AccountPage() {
       }
 
       if (mode === "sign-up") {
-        const { data, error: authError } = await supabase.auth.signUp({
+        const { data, error: authError } = await client.auth.signUp({
           email: email.trim(),
           password,
           options: {
@@ -89,7 +99,7 @@ export default function AccountPage() {
           setMode("sign-in");
         }
       } else {
-        const { error: authError } = await supabase.auth.signInWithPassword({
+        const { error: authError } = await client.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
@@ -104,14 +114,16 @@ export default function AccountPage() {
   };
 
   const signInWithGoogle = async () => {
-    if (!supabase) return;
+    if (!isSupabaseConfigured) return;
     setLoading(true);
     setMessage("");
     setError("");
     useAuthStore.getState().setAuthError(null);
     try {
+      const client = await getSupabaseClient();
+      if (!client) return;
       const native = Capacitor.isNativePlatform();
-      const { data, error: authError } = await supabase.auth.signInWithOAuth({
+      const { data, error: authError } = await client.auth.signInWithOAuth({
         provider: "google",
         options: {
           redirectTo: getAuthRedirectUrl(),
@@ -130,7 +142,7 @@ export default function AccountPage() {
 
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!supabase || !user) return;
+    if (!isSupabaseConfigured || !user) return;
     const cleanName = displayName.trim();
     if (!cleanName || cleanName.length > 80) {
       setError("Choose a display name between 1 and 80 characters.");
@@ -140,13 +152,15 @@ export default function AccountPage() {
     setError("");
     setMessage("");
     try {
-      const { error: profileError } = await supabase.from("zenkai_profiles").upsert({
+      const client = await getSupabaseClient();
+      if (!client) return;
+      const { error: profileError } = await client.from("zenkai_profiles").upsert({
         id: user.id,
         display_name: cleanName,
         updated_at: new Date().toISOString(),
       });
       if (profileError) throw profileError;
-      const { error: metadataError } = await supabase.auth.updateUser({
+      const { error: metadataError } = await client.auth.updateUser({
         data: { display_name: cleanName },
       });
       if (metadataError) throw metadataError;
@@ -160,7 +174,7 @@ export default function AccountPage() {
 
   const saveNewPassword = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!supabase || newPassword.length < 8) {
+    if (!isSupabaseConfigured || newPassword.length < 8) {
       setError("Use a password with at least 8 characters.");
       return;
     }
@@ -168,7 +182,9 @@ export default function AccountPage() {
     setError("");
     setMessage("");
     try {
-      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      const client = await getSupabaseClient();
+      if (!client) return;
+      const { error: updateError } = await client.auth.updateUser({ password: newPassword });
       if (updateError) throw updateError;
       useAuthStore.getState().setRecoveryMode(false);
       setNewPassword("");
@@ -181,14 +197,21 @@ export default function AccountPage() {
   };
 
   const signOut = async () => {
-    if (!supabase) return;
+    if (!isSupabaseConfigured) return;
     setLoading(true);
     setError("");
-    const { error: authError } = await supabase.auth.signOut();
-    useAuthStore.getState().setRecoveryMode(false);
-    if (authError) setError(authError.message);
-    else setMessage("You have signed out. Your local library remains on this device.");
-    setLoading(false);
+    try {
+      const client = await getSupabaseClient();
+      if (!client) return;
+      const { error: authError } = await client.auth.signOut();
+      useAuthStore.getState().setRecoveryMode(false);
+      if (authError) setError(authError.message);
+      else setMessage("You have signed out. Your local library remains on this device.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not sign out.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -285,7 +308,7 @@ export default function AccountPage() {
           </div>
         ) : (
           <>
-            <button type="button" onClick={() => void signInWithGoogle()} disabled={loading || !supabase} className="flex w-full items-center justify-center gap-3 rounded-full bg-white px-5 py-3 text-[13px] font-bold text-[#171717] transition hover:bg-white/90 disabled:opacity-50">
+            <button type="button" onClick={() => void signInWithGoogle()} disabled={loading || !isSupabaseConfigured} className="flex w-full items-center justify-center gap-3 rounded-full bg-white px-5 py-3 text-[13px] font-bold text-[#171717] transition hover:bg-white/90 disabled:opacity-50">
               <FcGoogle size={19} /> Continue with Google
             </button>
             <div className="my-5 flex items-center gap-3 text-[10px] font-bold uppercase tracking-[0.18em] text-white/35">

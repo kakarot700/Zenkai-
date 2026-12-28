@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from "react";
 import { BsX } from "react-icons/bs";
+import { useAnimatedPresence } from "@/hooks/useAnimatedPresence";
 import useFocusTrap from "@/hooks/useFocusTrap";
 import { cn } from "@/utils/cn";
 
@@ -39,6 +40,7 @@ const Sheet: React.FC<SheetProps> = ({
   className,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const { mounted, closing } = useAnimatedPresence(open, 200);
   const trapRef = useFocusTrap<HTMLDivElement>(open);
   const titleId = useId();
 
@@ -46,31 +48,32 @@ const Sheet: React.FC<SheetProps> = ({
     const dialog = dialogRef.current;
     if (!dialog) return;
     let restore: HTMLElement | null = null;
-    if (open && !dialog.open) {
+    if (mounted && !dialog.open) {
       restore = document.activeElement as HTMLElement | null;
       dialog.showModal();
-    } else if (!open && dialog.open) {
+    } else if (!mounted && dialog.open) {
       dialog.close();
     }
     return () => {
       if (dialog.open) dialog.close();
       restore?.focus?.({ preventScroll: true });
     };
-  }, [open]);
+  }, [mounted]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!mounted) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = previous;
     };
-  }, [open]);
+  }, [mounted]);
 
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      data-state={closing ? "closing" : open ? "open" : undefined}
       className="liquid-dialog-root"
       onCancel={(event) => {
         event.preventDefault();
@@ -80,10 +83,11 @@ const Sheet: React.FC<SheetProps> = ({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      {open && (
+      {mounted && (
         <div
           ref={trapRef}
           tabIndex={-1}
+          data-state={closing ? "closing" : "open"}
           className={cn(
             "glass-strong liquid-light liquid-sheet outline-none focus:outline-none focus-visible:outline-none",
             className

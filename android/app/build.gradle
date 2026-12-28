@@ -7,9 +7,10 @@ android {
         applicationId "app.otaku.anime"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 9
-        versionName project.hasProperty('versionName') ? project.property('versionName').toString() : "1.4.2"
+        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 10
+        versionName project.hasProperty('versionName') ? project.property('versionName').toString() : "2.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        resourceConfigurations += ["en"]
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -18,23 +19,43 @@ android {
     }
     signingConfigs {
         release {
-            def ksPath = System.getenv("ZENKAI_KEYSTORE_PATH")
+            v1SigningEnabled true
+            v2SigningEnabled true
+            def ksPath = System.getenv("ZENKAI_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH")
             if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
                 storeFile file(ksPath)
-                storePassword System.getenv("ZENKAI_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("ZENKAI_KEY_ALIAS")
-                keyPassword System.getenv("ZENKAI_KEY_PASSWORD")
+                storePassword System.getenv("ZENKAI_KEYSTORE_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ZENKAI_KEY_ALIAS") ?: System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ZENKAI_KEY_PASSWORD") ?: System.getenv("ANDROID_KEY_PASSWORD")
             }
         }
     }
     buildTypes {
         release {
+            // Keep R8/shrinker disabled for OxygenOS/ColorOS startup stability.
             minifyEnabled false
+            shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            def ksPath = System.getenv("ZENKAI_KEYSTORE_PATH")
+            def ksPath = System.getenv("ZENKAI_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH")
             if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
                 signingConfig signingConfigs.release
             }
+        }
+    }
+    lint {
+        abortOnError true
+        fatal 'NewApi'
+    }
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/*.kotlin_module',
+                'META-INF/LICENSE*',
+                'META-INF/AL2.0',
+                'META-INF/LGPL2.1',
+                'DebugProbesKt.bin',
+                'kotlin/**'
+            ]
         }
     }
 }
@@ -47,11 +68,18 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.activity:activity:$androidxActivityVersion"
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation project(':capacitor-android')
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.work:work-runtime:2.9.1'
+    implementation "androidx.media3:media3-exoplayer:$media3Version"
+    implementation "androidx.media3:media3-exoplayer-hls:$media3Version"
     testImplementation "junit:junit:$junitVersion"
+    testImplementation 'org.json:json:20240303'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

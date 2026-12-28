@@ -6,10 +6,9 @@ import useNotifications, {
   type FollowedShowRef,
   type NotificationItem,
 } from "@/lib/notifications";
-import { mapInBatches } from "@/lib/batches";
 import useToasts from "@/lib/toast";
 import useUserList, { STATUS_META } from "@/lib/userlist";
-import { getShow } from "@/server/allanime";
+import { getShowSummaries } from "@/server/allanime";
 import { getWeeklySchedule, resolveAnimeId } from "@/server/schedule";
 import { getWatchProgress } from "@/server/stream";
 
@@ -99,22 +98,21 @@ export default function NotificationBootstrap() {
               (entry.status === "watching" || entry.status === "plan") && !cwById.has(id)
           );
 
-        if (autoNotifyWatching) {
-          const resolved = await mapInBatches(extraIds, ([id, entry]) =>
-              getShow(id)
-                .then((show) => (show ? { entry, show } : null))
-                .catch(() => null),
-            () => cancelled
+        if (autoNotifyWatching && extraIds.length > 0) {
+          const resolved = await getShowSummaries(
+            extraIds.map(([id]) => id),
+            { cancelled: () => cancelled }
           );
-          for (const pair of resolved) {
-            if (!pair) continue;
+          for (const [id, entry] of extraIds) {
+            const show = resolved.get(id);
+            if (!show) continue;
             followed.push({
-              catalogId: pair.show.canonicalCatalogId ?? (pair.show._id.startsWith("al-") ? null : pair.show._id),
-              aniListId: pair.show.aniListId,
-              malId: pair.show.malId,
-              title: pair.show.englishName || pair.show.name,
-              sourceLabel: pair.entry.status
-                ? STATUS_META[pair.entry.status].label
+              catalogId: show.canonicalCatalogId ?? (show._id.startsWith("al-") ? null : show._id),
+              aniListId: show.aniListId,
+              malId: show.malId,
+              title: show.englishName || show.name,
+              sourceLabel: entry.status
+                ? STATUS_META[entry.status].label
                 : "My List",
             });
           }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   BsArrowRight,
@@ -16,31 +16,13 @@ import {
   BsStarFill,
   BsX,
 } from "react-icons/bs";
-import { searchShows, type ShowSummary } from "@/server/allanime";
-import usePalette from "@/lib/palette";
-import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { LiveSearchResults } from "@/components/LiveSearchResults";
+import { useLiveSearch } from "@/hooks/useLiveSearch";
 import useFocusTrap from "@/hooks/useFocusTrap";
-
-const HISTORY_KEY = "otaku-search-history";
-
-const getHistory = (): string[] => {
-  try {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    const list = raw ? (JSON.parse(raw) as string[]) : [];
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-};
-
-const pushHistory = (q: string) => {
-  try {
-    const list = [q, ...getHistory().filter((x) => x !== q)].slice(0, 8);
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
-  } catch {
-    /* ignore */
-  }
-};
+import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { getSearchHistory, pushSearchHistory } from "@/lib/liveSearch";
+import usePalette from "@/lib/palette";
+import type { ShowSummary } from "@/server/allanime";
 
 interface Action {
   id: string;
@@ -56,19 +38,22 @@ const CommandPalette: React.FC = () => {
 
   const trapRef = useFocusTrap<HTMLDivElement>(open);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listboxId = useId();
   const [query, setQuery] = useState("");
-  const [response, setResponse] = useState<{ query: string; rows: ShowSummary[] } | null>(null);
-  const q = query.trim();
-  // Memoised so the `useCallback` that closes over it does not change identity
-  // on every keystroke: a new `[]` each render re-armed the whole result list.
-  const results = useMemo(
-    () => (response?.query === q ? response.rows : []),
-    [response, q]
-  );
-  const searching = Boolean(q) && response?.query !== q;
   const [active, setActive] = useState(0);
   const [history, setHistory] = useState<string[]>([]);
   const { supported: voiceSupported, listening, toggle: toggleVoice, stop: stopVoice } = useVoiceInput(setQuery);
+
+  const q = query.trim();
+  const isSearching = q.length > 0;
+
+  const { results, isUpdating } = useLiveSearch({
+    query,
+    enabled: open && isSearching,
+    limit: 7,
+    debounceMs: 135,
+    abortPrevious: false,
+  });
 
   const actions: Action[] = useMemo(
     () => [
@@ -89,9 +74,8 @@ const CommandPalette: React.FC = () => {
   useEffect(() => {
     if (open) {
       setQuery("");
-      setResponse(null);
       setActive(0);
-      setHistory(getHistory());
+      setHistory(getSearchHistory());
       const t = window.setTimeout(() => inputRef.current?.focus(), 40);
       return () => window.clearTimeout(t);
     } else {
@@ -99,23 +83,15 @@ const CommandPalette: React.FC = () => {
     }
   }, [open, stopVoice]);
 
-  useEffect(() => {
-    if (!open || !q) return;
-    let alive = true;
-    const timer = window.setTimeout(() => {
-      searchShows({ query: q, limit: 7 })
-        .then((p) => { if (alive) { setResponse({ query: q, rows: p.shows.slice(0, 7) }); setActive(0); } })
-        .catch(() => { if (alive) setResponse({ query: q, rows: [] }); });
-    }, 280);
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [open, q]);
-
-  const isSearching = query.trim().length > 0;
   const itemCount = isSearching ? results.length + 1 : actions.length;
+
+  useEffect(() => {
+    setActive((prev) => (prev >= itemCount ? Math.max(0, itemCount - 1) : prev));
+  }, [itemCount]);
 
   const selectResult = useCallback(
     (s: ShowSummary) => {
-      pushHistory(s.name);
+      pushSearchHistory(s.name);
       stopVoice();
       setOpen(false);
       navigate(`/anime/${s._id}`);
@@ -124,12 +100,12 @@ const CommandPalette: React.FC = () => {
   );
 
   const fullSearch = useCallback(() => {
-    const q = query.trim();
-    if (!q) return;
-    pushHistory(q);
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    pushSearchHistory(trimmed);
     stopVoice();
     setOpen(false);
-    navigate(`/browse?q=${encodeURIComponent(q)}`);
+    navigate(`/browse?q=${encodeURIComponent(trimmed)}`);
   }, [query, navigate, setOpen, stopVoice]);
 
   const selectIndex = useCallback(
@@ -192,12 +168,14 @@ const CommandPalette: React.FC = () => {
           <input
             ref={inputRef}
             value={query}
+            autoComplete="off"
             onChange={(e) => {
               setQuery(e.target.value);
               setActive(0);
             }}
             placeholder="Search anime…"
             aria-label="Search anime and navigation"
+            aria-activedescendant={isSearching ? `${listboxId}-option-${active}` : undefined}
             className="min-w-0 flex-1 bg-transparent text-[15px] sm:text-[16px] text-[var(--ink)] placeholder-[var(--ink-faint)] outline-none"
           />
           {voiceSupported && (
@@ -216,8 +194,13 @@ const CommandPalette: React.FC = () => {
               {listening ? <BsMicMuteFill size={14} /> : <BsMicFill size={14} />}
             </button>
           )}
-          <button type="button" onClick={() => setOpen(false)} aria-label="Close search" title="Close search (Esc)"
-            className="material-inset press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--ink-soft)] transition hover:bg-white/15 hover:text-white">
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            aria-label="Close search"
+            title="Close search (Esc)"
+            className="material-inset press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--ink-soft)] transition hover:bg-white/15 hover:text-white"
+          >
             <BsX size={21} />
           </button>
         </div>
@@ -234,7 +217,10 @@ const CommandPalette: React.FC = () => {
                     {history.map((h) => (
                       <button
                         key={h}
-                        onClick={() => setQuery(h)}
+                        onClick={() => {
+                          setQuery(h);
+                          setActive(0);
+                        }}
                         className="press rounded-full bg-white/[0.05] px-3 py-1 text-[12px] text-[var(--ink-soft)] transition hover:bg-white/10 hover:text-[var(--ink)]"
                       >
                         {h}
@@ -278,73 +264,18 @@ const CommandPalette: React.FC = () => {
             </>
           )}
 
-          {isSearching &&
-            (searching && results.length === 0 ? (
-              <p className="px-5 py-12 text-center text-[13.5px] text-[var(--ink-soft)]">
-                Searching…
-              </p>
-            ) : (
-              <>
-                {results.length === 0 && (
-                  <p className="px-5 py-8 text-center text-[13.5px] text-[var(--ink-soft)]">
-                    No titles matched "{query.trim()}"
-                  </p>
-                )}
-                {results.map((r, i) => (
-                  <button
-                    key={r._id}
-                    onClick={() => selectIndex(i)}
-                    onMouseEnter={() => setActive(i)}
-                  data-active={i === active}
-                    className={`flex w-full items-center gap-3 px-4 py-2 text-left transition ${
-                      i === active ? "bg-white/[0.07]" : "hover:bg-white/[0.04]"
-                    }`}
-                  >
-                    {r.thumbnail ? (
-                      <img
-                        src={r.thumbnail}
-                        alt=""
-                        className="h-[54px] w-[38px] shrink-0 rounded-[10px] object-cover"
-                      />
-                    ) : (
-                      <span className="h-[54px] w-[38px] shrink-0 rounded-[10px] bg-white/[0.08]" />
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13.5px] font-medium text-[var(--ink)]">
-                        {r.name}
-                      </span>
-                      <span className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--ink-soft)]">
-                        <span>{r.type ?? "TV"}</span>
-                        {typeof r.score === "number" && r.score > 0 && (
-                          <span className="flex items-center gap-0.5 text-amber-200">
-                            <BsStarFill size={8} />
-                            {r.score.toFixed(1)}
-                          </span>
-                        )}
-                        {r.episodeCount ? <span>{r.episodeCount} eps</span> : null}
-                      </span>
-                    </span>
-                    <BsArrowRight
-                      size={12}
-                      className={i === active ? "text-[var(--accent)]" : "text-[var(--ink-faint)]"}
-                    />
-                  </button>
-                ))}
-                <button
-                  onClick={() => selectIndex(results.length)}
-                  onMouseEnter={() => setActive(results.length)}
-                  data-active={active === results.length}
-                  className={`flex w-full items-center gap-3 border-t border-white/[0.07] px-5 py-3.5 text-left text-[13px] font-medium transition ${
-                    active === results.length
-                      ? "bg-white/[0.05] text-[var(--accent)]"
-                      : "text-[var(--ink-soft)] hover:bg-white/[0.03]"
-                  }`}
-                >
-                  <BsSearch size={14} />
-                  Search the full catalog for "{query.trim()}"
-                </button>
-              </>
-            ))}
+          {isSearching && (
+            <LiveSearchResults
+              query={query}
+              results={results}
+              isUpdating={isUpdating}
+              activeIndex={active}
+              onActiveChange={setActive}
+              onSelectShow={selectResult}
+              onFullSearch={fullSearch}
+              idPrefix={listboxId}
+            />
+          )}
         </div>
       </div>
     </div>

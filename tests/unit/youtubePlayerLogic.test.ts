@@ -43,6 +43,29 @@ describe("youtubePlayerLogic", () => {
     assert.deepEqual(buildPlayerChapters(1440, null, null), []);
   });
 
+  it("builds contiguous chapters from multi-type SkipMarker[] including recap and mixed markers", () => {
+    const chapters = buildPlayerChapters(1440, [
+      { type: "recap", start: 12, end: 55, label: "Recap", source: "aniskip" },
+      { type: "mixed-op", start: 60, end: 150, label: "Mixed Opening", source: "aniskip" },
+      { type: "mixed-ed", start: 1320, end: 1410, label: "Mixed Ending", source: "aniskip" },
+    ]);
+    assert.deepEqual(
+      chapters.map((c) => [c.kind, c.label, c.start, c.end]),
+      [
+        ["cold-open", "Cold Open", 0, 12],
+        ["recap", "Recap", 12, 55],
+        ["episode", "Episode", 55, 60],
+        ["intro", "Mixed Opening", 60, 150],
+        ["episode", "Episode", 150, 1320],
+        ["outro", "Mixed Ending", 1320, 1410],
+        ["post-credits", "Post-Credits", 1410, 1440],
+      ]
+    );
+    assert.equal(findChapterAt(chapters, 25)?.label, "Recap");
+    assert.equal(findChapterAt(chapters, 100)?.label, "Mixed Opening");
+    assert.equal(findChapterAt(chapters, 1350)?.label, "Mixed Ending");
+  });
+
   it("activates 0.25x fine scrubbing when dragging upward past threshold", () => {
     const normal = computeFineScrubRatio({
       pointerRatio: 0.7,

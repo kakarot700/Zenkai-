@@ -14,6 +14,8 @@
 //  keeps the fragmented file rather than failing the download.
 // ─────────────────────────────────────────────────────────────
 
+import type { DiskSink, DiskSinkResult } from "./diskSink.js";
+
 const text = (bytes: Uint8Array, at: number): string =>
   String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
 
@@ -60,10 +62,20 @@ const find = (list: Box[], type: string): Box | undefined => list.find((box) => 
 const child = (bytes: Uint8Array, box: Box, type: string): Box | undefined =>
   find(boxes(bytes, box.body, box.end), type);
 
-const concat = (parts: Uint8Array[]): Uint8Array => {
-  const total = parts.reduce((sum, part) => sum + part.length, 0);
-  const out = new Uint8Array(total);
-  let at = 0;
+const writeType = (out: Uint8Array, at: number, type: string): void => {
+  out[at] = type.charCodeAt(0);
+  out[at + 1] = type.charCodeAt(1);
+  out[at + 2] = type.charCodeAt(2);
+  out[at + 3] = type.charCodeAt(3);
+};
+
+const box = (type: string, ...parts: (Uint8Array | number[])[]): Uint8Array => {
+  let bodyLength = 0;
+  for (const part of parts) bodyLength += part.length;
+  const out = new Uint8Array(8 + bodyLength);
+  new DataView(out.buffer).setUint32(0, out.length);
+  writeType(out, 4, type);
+  let at = 8;
   for (const part of parts) {
     out.set(part, at);
     at += part.length;
@@ -71,13 +83,18 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
   return out;
 };
 
-const box = (type: string, ...parts: (Uint8Array | number[])[]): Uint8Array => {
-  const body = concat(parts.map((part) => (Array.isArray(part) ? Uint8Array.from(part) : part)));
-  const out = new Uint8Array(8 + body.length);
-  new DataView(out.buffer).setUint32(0, out.length);
-  out.set(Uint8Array.from([...type].map((char) => char.charCodeAt(0))), 4);
-  out.set(body, 8);
-  return out;
+const allocFullBox = (
+  type: string,
+  version: number,
+  flags: number,
+  bodyLength: number
+): { bytes: Uint8Array; view: DataView } => {
+  const bytes = new Uint8Array(12 + bodyLength);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, bytes.length);
+  writeType(bytes, 4, type);
+  view.setUint32(8, ((version & 0xff) << 24) | (flags & 0xffffff));
+  return { bytes, view };
 };
 
 const fullBox = (
@@ -125,8 +142,10 @@ interface Sample {
   size: number;
   composition: number;
   sync: boolean;
+  /** index into the fragment parts array */
+  partIndex: number;
+  /** byte offset within parts[partIndex] */
   offset: number;
-  chunk: number;
 }
 
 interface Track {
@@ -191,7 +210,11 @@ const readTracks = (bytes: Uint8Array, moov: Box): Track[] | null => {
   return tracks.length ? tracks : null;
 };
 
-const readFragments = (bytes: Uint8Array, tracks: Map<number, Track>): boolean => {
+const readFragmentsFromPart = (
+  bytes: Uint8Array,
+  partIndex: number,
+  tracks: Map<number, Track>
+): boolean => {
   for (const moof of boxes(bytes, 0, bytes.length).filter((item) => item.type === "moof")) {
     for (const traf of boxes(bytes, moof.body, moof.end).filter((item) => item.type === "traf")) {
       const kids = boxes(bytes, traf.body, traf.end);
@@ -266,8 +289,8 @@ const readFragments = (bytes: Uint8Array, tracks: Map<number, Track>): boolean =
             size,
             composition,
             sync: (flags & 0x00010000) === 0,
+            partIndex,
             offset: data,
-            chunk: track.chunks.length,
           });
           data += size;
           _decodeTime += duration;
@@ -276,95 +299,124 @@ const readFragments = (bytes: Uint8Array, tracks: Map<number, Track>): boolean =
       }
     }
   }
-  return [...tracks.values()].every((track) => track.chunks.length > 0);
+  return true;
 };
 
-const runs = <T>(items: T[], key: (item: T) => number): { value: number; count: number }[] => {
-  const out: { value: number; count: number }[] = [];
-  for (const item of items) {
-    const value = key(item);
-    const last = out[out.length - 1];
-    if (last && last.value === value) last.count += 1;
-    else out.push({ value, count: 1 });
+interface BuiltStbl {
+  stbl: Uint8Array;
+  /** byte offset of the first 32-bit chunk offset inside `stbl` */
+  stcoEntriesOffset: number;
+}
+
+const buildStbl = (stsd: Uint8Array, chunks: Sample[][]): BuiltStbl => {
+  const sttsRuns: number[] = [];
+  const cttsRuns: number[] = [];
+  let sampleCount = 0;
+  let syncCount = 0;
+  let needsCtts = false;
+  let signedCtts = false;
+
+  for (const chunk of chunks) {
+    for (const sample of chunk) {
+      sampleCount += 1;
+      if (sample.sync) syncCount += 1;
+
+      if (sttsRuns.length > 0 && sttsRuns[sttsRuns.length - 1] === sample.duration) {
+        sttsRuns[sttsRuns.length - 2] += 1;
+      } else {
+        sttsRuns.push(1, sample.duration);
+      }
+
+      const comp = sample.composition;
+      if (comp !== 0) {
+        needsCtts = true;
+        if (comp < 0) signedCtts = true;
+      }
+      if (cttsRuns.length > 0 && cttsRuns[cttsRuns.length - 1] === comp) {
+        cttsRuns[cttsRuns.length - 2] += 1;
+      } else {
+        cttsRuns.push(1, comp);
+      }
+    }
   }
-  return out;
-};
 
-const buildStbl = (stsd: Uint8Array, samples: Sample[], offsets: number[]): Uint8Array => {
-  const timeline = runs(samples, (sample) => sample.duration);
-  const stts = fullBox(
-    "stts",
-    0,
-    0,
-    be32(timeline.length),
-    timeline.flatMap((run) => [...be32(run.count), ...be32(run.value)])
-  );
+  const sttsEntryCount = sttsRuns.length / 2;
+  const sttsBox = allocFullBox("stts", 0, 0, 4 + sttsEntryCount * 8);
+  sttsBox.view.setUint32(12, sttsEntryCount);
+  for (let i = 0, at = 16; i < sttsRuns.length; i += 2, at += 8) {
+    sttsBox.view.setUint32(at, sttsRuns[i]);
+    sttsBox.view.setUint32(at + 4, sttsRuns[i + 1]);
+  }
 
-  const timed = samples.map((sample, index) => ({ sample, index }));
-  const compositions = runs(timed, (item) => item.sample.composition);
-  const needsCtts = samples.some((sample) => sample.composition !== 0);
-  const signed = samples.some((sample) => sample.composition < 0);
-  const ctts = needsCtts
-    ? fullBox(
-        "ctts",
-        signed ? 1 : 0,
-        0,
-        be32(compositions.length),
-        compositions.flatMap((run) => [...be32(run.count), ...be32(run.value)])
-      )
-    : null;
+  let cttsBytes: Uint8Array | null = null;
+  if (needsCtts) {
+    const cttsEntryCount = cttsRuns.length / 2;
+    const cttsBox = allocFullBox("ctts", signedCtts ? 1 : 0, 0, 4 + cttsEntryCount * 8);
+    cttsBox.view.setUint32(12, cttsEntryCount);
+    if (signedCtts) {
+      for (let i = 0, at = 16; i < cttsRuns.length; i += 2, at += 8) {
+        cttsBox.view.setUint32(at, cttsRuns[i]);
+        cttsBox.view.setInt32(at + 4, cttsRuns[i + 1]);
+      }
+    } else {
+      for (let i = 0, at = 16; i < cttsRuns.length; i += 2, at += 8) {
+        cttsBox.view.setUint32(at, cttsRuns[i]);
+        cttsBox.view.setUint32(at + 4, cttsRuns[i + 1]);
+      }
+    }
+    cttsBytes = cttsBox.bytes;
+  }
 
-  const syncs = samples
-    .map((sample, index) => ({ sync: sample.sync, index }))
-    .filter((item) => item.sync)
-    .map((item) => item.index + 1);
-  const stss =
-    syncs.length && syncs.length !== samples.length
-      ? fullBox("stss", 0, 0, be32(syncs.length), syncs.flatMap(be32))
-      : null;
+  const needsStss = syncCount > 0 && syncCount !== sampleCount;
+  const stssBox = needsStss ? allocFullBox("stss", 0, 0, 4 + syncCount * 4) : null;
+  if (stssBox) stssBox.view.setUint32(12, syncCount);
 
   // One chunk per fragment: a fragment is what mux.js already grouped, and it
   // gives a player somewhere sensible to seek to.
-  const chunkMap: { first: number; count: number }[] = [];
-  for (const sampleList of groupByChunk(samples)) {
-    chunkMap.push({ first: chunkMap.length + 1, count: sampleList.length });
+  const stscBox = allocFullBox("stsc", 0, 0, 4 + chunks.length * 12);
+  stscBox.view.setUint32(12, chunks.length);
+  for (let i = 0, at = 16; i < chunks.length; i += 1, at += 12) {
+    stscBox.view.setUint32(at, i + 1);
+    stscBox.view.setUint32(at + 4, chunks[i].length);
+    stscBox.view.setUint32(at + 8, 1);
   }
-  const stsc = fullBox(
-    "stsc",
-    0,
-    0,
-    be32(chunkMap.length),
-    chunkMap.flatMap((entry) => [...be32(entry.first), ...be32(entry.count), ...be32(1)])
-  );
-  const stsz = fullBox(
-    "stsz",
-    0,
-    0,
-    be32(0),
-    be32(samples.length),
-    samples.flatMap((item) => be32(item.size))
-  );
-  const stco = fullBox("stco", 0, 0, be32(offsets.length), offsets.flatMap(be32));
 
-  return box(
+  const stszBox = allocFullBox("stsz", 0, 0, 8 + sampleCount * 4);
+  stszBox.view.setUint32(12, 0);
+  stszBox.view.setUint32(16, sampleCount);
+  let stszAt = 20;
+  let stssAt = 16;
+  let sampleIndex = 0;
+  for (const chunk of chunks) {
+    for (const sample of chunk) {
+      sampleIndex += 1;
+      stszBox.view.setUint32(stszAt, sample.size);
+      stszAt += 4;
+      if (stssBox && sample.sync) {
+        stssBox.view.setUint32(stssAt, sampleIndex);
+        stssAt += 4;
+      }
+    }
+  }
+
+  // Placeholder chunk offsets; patched in place once `moov.length` is known.
+  const stcoBox = allocFullBox("stco", 0, 0, 4 + chunks.length * 4);
+  stcoBox.view.setUint32(12, chunks.length);
+
+  const stbl = box(
     "stbl",
     stsd,
-    stts,
-    ...(ctts ? [ctts] : []),
-    ...(stss ? [stss] : []),
-    stsc,
-    stsz,
-    stco
+    sttsBox.bytes,
+    ...(cttsBytes ? [cttsBytes] : []),
+    ...(stssBox ? [stssBox.bytes] : []),
+    stscBox.bytes,
+    stszBox.bytes,
+    stcoBox.bytes
   );
-};
 
-const groupByChunk = (samples: Sample[]): Sample[][] => {
-  const out: Sample[][] = [];
-  for (const sample of samples) {
-    if (!out[sample.chunk]) out[sample.chunk] = [];
-    out[sample.chunk].push(sample);
-  }
-  return out.filter(Boolean);
+  // `stco` is the last child of `stbl`, and its entries begin 16 bytes into `stco`.
+  const stcoEntriesOffset = stbl.length - stcoBox.bytes.length + 16;
+  return { stbl, stcoEntriesOffset };
 };
 
 /**
@@ -401,88 +453,139 @@ const giveUp = (reason: string): null => {
   return null;
 };
 
-export function fmp4ToProgressiveMp4(source: Uint8Array): Uint8Array | null {
+/**
+ * Rebuild a fragmented MP4 directly from its `init` segment (`ftyp`/`moov`) and
+ * `parts` (`moof`/`mdat` fragment chunks) without allocating an intermediate
+ * full-episode concatenated buffer. Each entry in `parts` is cleared to
+ * `undefined` as soon as its last sample has been copied into the final buffer.
+ */
+export function fmp4FragmentsToProgressiveMp4(
+  init: Uint8Array,
+  parts: (Uint8Array | undefined)[]
+): Uint8Array | null {
   try {
-    const top = boxes(source, 0, source.length);
+    const top = boxes(init, 0, init.length);
     const ftyp = find(top, "ftyp");
     const moov = find(top, "moov");
     if (!ftyp || !moov) return giveUp("the file has no ftyp/moov at its start");
-    if (!boxes(source, moov.body, moov.end).some((item) => item.type === "mvex")) {
+    if (!boxes(init, moov.body, moov.end).some((item) => item.type === "mvex")) {
       return giveUp("the file is already indexed");
     }
 
-    const parsed = readTracks(source, moov);
+    const parsed = readTracks(init, moov);
     if (!parsed) return giveUp("a track is missing a table this rebuild needs");
     const byId = new Map(parsed.map((track) => [track.id, track]));
-    if (!readFragments(source, byId)) return giveUp("a fragment names a track that is not in moov");
 
-    // Each sample knows which fragment it came from, so a fragment becomes a
-    // chunk — that is what a player seeks by.
-    const layouts = parsed.map((track) => ({
-      track,
-      chunks: track.chunks.map((chunk) => chunk.reduce((sum, sample) => sum + sample.size, 0)),
-    }));
-
-    // Pass 1: lay the media out to learn each chunk's offset, but only after
-    // the header sizes are known — so build the header once with placeholder
-    // offsets, measure it, then rebuild with the real ones.
-    const layoutWith = (dataStart: number): { moov: Uint8Array; durationMs: number } => {
-      let at = dataStart;
-      const traks: Uint8Array[] = [];
-      let longestMs = 0;
-      for (const layout of layouts) {
-        const samples = layout.track.chunks.flat();
-        const chunkOffsets = layout.chunks.map((size) => {
-          const value = at;
-          at += size;
-          return value;
-        });
-        const duration = samples.reduce((sum, sample) => sum + sample.duration, 0);
-        longestMs = Math.max(longestMs, (duration / layout.track.timescale) * 1000);
-        traks.push(buildTrak(layout.track, samples, chunkOffsets));
+    for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+      const part = parts[partIndex];
+      if (!part || !part.length) continue;
+      if (!readFragmentsFromPart(part, partIndex, byId)) {
+        return giveUp("a fragment names a track that is not in moov");
       }
-      const header = box("moov", buildMvhd(Math.max(...layouts.map((item) => item.track.id)) + 1), ...traks);
-      return { moov: header, durationMs: longestMs };
-    };
+    }
+    if (![...byId.values()].every((track) => track.chunks.length > 0)) {
+      return giveUp("a fragment names a track that is not in moov");
+    }
 
-    const provisional = layoutWith(0);
+    // Compute per-track chunk byte sizes, durations, total media bytes, and
+    // per-part sample reference counts in one pass without flattening chunks.
+    const remainingRefs = new Uint32Array(parts.length);
+    let mediaBytes = 0;
+    let longestMs = 0;
+    let maxTrackId = 0;
+
+    const layouts: TrackLayout[] = [];
+    for (const track of parsed) {
+      if (track.id > maxTrackId) maxTrackId = track.id;
+      const chunkSizes = new Array<number>(track.chunks.length);
+      let duration = 0;
+      for (let i = 0; i < track.chunks.length; i += 1) {
+        const chunk = track.chunks[i];
+        let chunkBytes = 0;
+        for (const sample of chunk) {
+          chunkBytes += sample.size;
+          duration += sample.duration;
+          remainingRefs[sample.partIndex] += 1;
+        }
+        chunkSizes[i] = chunkBytes;
+        mediaBytes += chunkBytes;
+      }
+      longestMs = Math.max(longestMs, (duration / track.timescale) * 1000);
+      layouts.push({ track, chunkSizes, duration });
+    }
+
+    // Build `moov` once with placeholder `stco` entries and record each track's
+    // `stco` table byte offset within `moov`, then patch offsets in place.
+    const mvhd = buildMvhd(maxTrackId + 1);
+    const traks: Uint8Array[] = new Array(layouts.length);
+    const stcoOffsetsInMoov: number[] = new Array(layouts.length);
+    let trakOffsetInMoov = 8 + mvhd.length;
+    for (let i = 0; i < layouts.length; i += 1) {
+      const built = buildTrak(layouts[i].track);
+      traks[i] = built.trak;
+      stcoOffsetsInMoov[i] = trakOffsetInMoov + built.stcoEntriesOffset;
+      trakOffsetInMoov += built.trak.length;
+    }
+    const moovBox = box("moov", mvhd, ...traks);
+
+    const head = ftyp.end - ftyp.start;
     const mdatHeader = 8;
-    const start = ftyp.end - ftyp.start + provisional.moov.length + mdatHeader;
-    const finalHeader = layoutWith(start);
+    const start = head + moovBox.length + mdatHeader;
 
-    // The two headers differ only in `stco` values, so their sizes must match.
-    // When they do not, something in the layout changed with the offsets —
-    // in practice a track long enough for `buildStbl` to promote 32-bit chunk
-    // offsets to 64-bit ones, which happens a couple of hours in. Rebuilding
-    // until it settles would loop; reporting it is the honest alternative.
-    if (finalHeader.moov.length !== provisional.moov.length) {
+    if (mediaBytes + mdatHeader > 0xffffffff) {
       return giveUp(
-        `the header changed size with the offsets (${provisional.moov.length} → ${finalHeader.moov.length} bytes), which means an offset outgrew 32 bits`
+        `the media box size (${mediaBytes + mdatHeader} bytes) outgrew 32 bits`
       );
     }
 
-    // One allocation for the whole file: for a 300 MB episode every extra
-    // copy is a real risk on a phone, so the samples are written in place
-    // rather than concatenated twice.
-    const samples = layouts.flatMap((layout) => layout.track.chunks.flat());
-    const mediaBytes = samples.reduce((sum, sample) => sum + sample.size, 0);
-    const head = ftyp.end - ftyp.start;
-    const out = new Uint8Array(head + finalHeader.moov.length + 8 + mediaBytes);
-    const view = new DataView(out.buffer);
-    out.set(source.subarray(ftyp.start, ftyp.end), 0);
-    out.set(finalHeader.moov, head);
+    // Verify every final chunk offset fits in 32 bits before mutating `parts`
+    // or allocating the output buffer, and patch `stco` entries in place.
+    const moovView = new DataView(moovBox.buffer, moovBox.byteOffset, moovBox.byteLength);
+    let chunkOffset = start;
+    for (let i = 0; i < layouts.length; i += 1) {
+      const { chunkSizes } = layouts[i];
+      let stcoAt = stcoOffsetsInMoov[i];
+      for (let j = 0; j < chunkSizes.length; j += 1) {
+        if (chunkOffset > 0xffffffff) {
+          return giveUp(
+            `chunk offset (${chunkOffset}) outgrew 32 bits`
+          );
+        }
+        moovView.setUint32(stcoAt, chunkOffset);
+        stcoAt += 4;
+        chunkOffset += chunkSizes[j];
+      }
+    }
 
-    let at = head + finalHeader.moov.length;
-    view.setUint32(at, mediaBytes + 8);
-    out.set(Uint8Array.from([0x6d, 0x64, 0x61, 0x74]), at + 4); // "mdat"
-    at += 8;
-    for (const sample of samples) {
-      out.set(source.subarray(sample.offset, sample.offset + sample.size), at);
-      at += sample.size;
+    // One allocation for the whole file: copy samples directly from each
+    // fragment chunk and release each fragment reference once all of its
+    // samples have been written, capping peak heap at <= 2x episode size.
+    const out = new Uint8Array(head + moovBox.length + mdatHeader + mediaBytes);
+    const view = new DataView(out.buffer);
+    out.set(init.subarray(ftyp.start, ftyp.end), 0);
+    out.set(moovBox, head);
+
+    let at = head + moovBox.length;
+    view.setUint32(at, mediaBytes + mdatHeader);
+    writeType(out, at + 4, "mdat");
+    at += mdatHeader;
+    for (const layout of layouts) {
+      for (const chunk of layout.track.chunks) {
+        for (const sample of chunk) {
+          const part = parts[sample.partIndex];
+          if (!part) return giveUp("a fragment buffer was released before its samples were copied");
+          out.set(part.subarray(sample.offset, sample.offset + sample.size), at);
+          at += sample.size;
+          remainingRefs[sample.partIndex] -= 1;
+          if (remainingRefs[sample.partIndex] === 0) {
+            parts[sample.partIndex] = undefined;
+          }
+        }
+      }
     }
 
     // Patch the durations now that they are known (the header is a copy).
-    patchDurations(out, finalHeader.durationMs, layouts);
+    patchDurations(out, longestMs, layouts);
     lastFailure = null;
     return out;
   } catch (problem) {
@@ -490,22 +593,44 @@ export function fmp4ToProgressiveMp4(source: Uint8Array): Uint8Array | null {
   }
 }
 
-const buildTrak = (track: Track, samples: Sample[], chunkOffsets: number[]): Uint8Array =>
-  box(
-    "trak",
-    track.tkhd,
-    box(
-      "mdia",
-      track.mdhd,
-      track.hdlr,
-      box("minf", track.media, track.dinf, buildStbl(track.stsd, samples, chunkOffsets))
-    )
-  );
+export function fmp4ToProgressiveMp4(source: Uint8Array): Uint8Array | null {
+  return fmp4FragmentsToProgressiveMp4(source, [source]);
+}
+
+interface TrackLayout {
+  track: Track;
+  chunkSizes: number[];
+  duration: number;
+}
+
+interface BuiltTrak {
+  trak: Uint8Array;
+  /** byte offset of the first 32-bit chunk offset inside `trak` */
+  stcoEntriesOffset: number;
+}
+
+const buildTrak = (track: Track): BuiltTrak => {
+  const { stbl, stcoEntriesOffset } = buildStbl(track.stsd, track.chunks);
+  const minf = box("minf", track.media, track.dinf, stbl);
+  const mdia = box("mdia", track.mdhd, track.hdlr, minf);
+  const trak = box("trak", track.tkhd, mdia);
+  const stcoInTrak =
+    8 +
+    track.tkhd.length +
+    8 +
+    track.mdhd.length +
+    track.hdlr.length +
+    8 +
+    track.media.length +
+    track.dinf.length +
+    stcoEntriesOffset;
+  return { trak, stcoEntriesOffset: stcoInTrak };
+};
 
 const patchDurations = (
   out: Uint8Array,
   longestMs: number,
-  layouts: { track: Track }[]
+  layouts: TrackLayout[]
 ): void => {
   // moov is the second box in the output.
   const moov = boxes(out, 0, out.length).find((item) => item.type === "moov");
@@ -524,12 +649,11 @@ const patchDurations = (
     const mdia = find(kids, "mdia");
     if (!tkhd || !mdia) continue;
     const mdhd = find(boxes(out, mdia.body, mdia.end), "mdhd");
-    const track = layouts[index];
+    const layout = layouts[index];
     index += 1;
-    if (!mdhd || !track) continue;
+    if (!mdhd || !layout) continue;
 
-    const samples = track.track.chunks.flat();
-    const duration = samples.reduce((sum, sample) => sum + sample.duration, 0);
+    const { duration } = layout;
 
     const tkhdVersion = out[tkhd.body];
     const movieTimescale = u32(out, mvhd!.body + (out[mvhd!.body] === 1 ? 20 : 12));
@@ -537,10 +661,431 @@ const patchDurations = (
       out,
       tkhd.body + (tkhdVersion === 1 ? 28 : 20),
       tkhdVersion === 1 ? 64 : 32,
-      (duration / track.track.timescale) * movieTimescale
+      (duration / layout.track.timescale) * movieTimescale
     );
 
     const mdhdVersion = out[mdhd.body];
     patchDuration(out, mdhd.body + (mdhdVersion === 1 ? 24 : 16), mdhdVersion === 1 ? 64 : 32, duration);
   }
 };
+
+// ─────────────────────────────────────────────────────────────
+//  Zero-RAM Streaming Progressive MP4 Builder
+//
+//  Streams fMP4 fragment payloads directly to a `DiskSink` (Tier 1 FSA,
+//  Tier 2 OPFS, Tier 3 SW Stream, or memory fallback) as each fragment
+//  arrives, retaining only compact numeric sample metadata (~3 MB for a
+//  350 MB / 24-minute episode). On finish(), appends `moov` with exact
+//  durations and `stco`/`co64` offsets and patches the 16-byte `mdat`
+//  header in place — zero full-file RAM buffering and zero 2x copy.
+// ─────────────────────────────────────────────────────────────
+
+interface StreamingTrackState {
+  id: number;
+  timescale: number;
+  handler: string;
+  tkhd: Uint8Array;
+  mdhd: Uint8Array;
+  hdlr: Uint8Array;
+  media: Uint8Array;
+  dinf: Uint8Array;
+  stsd: Uint8Array;
+  /** Per-chunk exact file byte offset inside `mdat` */
+  chunkOffsets: number[];
+  /** Per-chunk sample count */
+  chunkSampleCounts: number[];
+  /** Flat sample metadata arrays (compact numeric storage, zero Uint8Array retention) */
+  sttsRuns: number[];
+  cttsRuns: number[];
+  needsCtts: boolean;
+  signedCtts: boolean;
+  sampleSizes: number[];
+  syncIndices: number[];
+  sampleCount: number;
+  duration: number;
+}
+
+const buildStreamingStbl = (track: StreamingTrackState): Uint8Array => {
+  const sttsEntryCount = track.sttsRuns.length / 2;
+  const sttsBox = allocFullBox("stts", 0, 0, 4 + sttsEntryCount * 8);
+  sttsBox.view.setUint32(12, sttsEntryCount);
+  for (let i = 0, at = 16; i < track.sttsRuns.length; i += 2, at += 8) {
+    sttsBox.view.setUint32(at, track.sttsRuns[i]);
+    sttsBox.view.setUint32(at + 4, track.sttsRuns[i + 1]);
+  }
+
+  let cttsBytes: Uint8Array | null = null;
+  if (track.needsCtts) {
+    const cttsEntryCount = track.cttsRuns.length / 2;
+    const cttsBox = allocFullBox("ctts", track.signedCtts ? 1 : 0, 0, 4 + cttsEntryCount * 8);
+    cttsBox.view.setUint32(12, cttsEntryCount);
+    if (track.signedCtts) {
+      for (let i = 0, at = 16; i < track.cttsRuns.length; i += 2, at += 8) {
+        cttsBox.view.setUint32(at, track.cttsRuns[i]);
+        cttsBox.view.setInt32(at + 4, track.cttsRuns[i + 1]);
+      }
+    } else {
+      for (let i = 0, at = 16; i < track.cttsRuns.length; i += 2, at += 8) {
+        cttsBox.view.setUint32(at, track.cttsRuns[i]);
+        cttsBox.view.setUint32(at + 4, track.cttsRuns[i + 1]);
+      }
+    }
+    cttsBytes = cttsBox.bytes;
+  }
+
+  const syncCount = track.syncIndices.length;
+  const needsStss = syncCount > 0 && syncCount !== track.sampleCount;
+  const stssBox = needsStss ? allocFullBox("stss", 0, 0, 4 + syncCount * 4) : null;
+  if (stssBox) {
+    stssBox.view.setUint32(12, syncCount);
+    for (let i = 0, at = 16; i < syncCount; i += 1, at += 4) {
+      stssBox.view.setUint32(at, track.syncIndices[i]);
+    }
+  }
+
+  const chunkCount = track.chunkOffsets.length;
+  const stscBox = allocFullBox("stsc", 0, 0, 4 + chunkCount * 12);
+  stscBox.view.setUint32(12, chunkCount);
+  for (let i = 0, at = 16; i < chunkCount; i += 1, at += 12) {
+    stscBox.view.setUint32(at, i + 1);
+    stscBox.view.setUint32(at + 4, track.chunkSampleCounts[i]);
+    stscBox.view.setUint32(at + 8, 1);
+  }
+
+  const stszBox = allocFullBox("stsz", 0, 0, 8 + track.sampleCount * 4);
+  stszBox.view.setUint32(12, 0);
+  stszBox.view.setUint32(16, track.sampleCount);
+  for (let i = 0, at = 20; i < track.sampleCount; i += 1, at += 4) {
+    stszBox.view.setUint32(at, track.sampleSizes[i]);
+  }
+
+  const needsCo64 = track.chunkOffsets.some((off) => off > 0xffffffff);
+  let offsetBoxBytes: Uint8Array;
+  if (needsCo64) {
+    const co64Box = allocFullBox("co64", 0, 0, 4 + chunkCount * 8);
+    co64Box.view.setUint32(12, chunkCount);
+    for (let i = 0, at = 16; i < chunkCount; i += 1, at += 8) {
+      const val = track.chunkOffsets[i];
+      co64Box.view.setUint32(at, Math.floor(val / 0x100000000));
+      co64Box.view.setUint32(at + 4, val >>> 0);
+    }
+    offsetBoxBytes = co64Box.bytes;
+  } else {
+    const stcoBox = allocFullBox("stco", 0, 0, 4 + chunkCount * 4);
+    stcoBox.view.setUint32(12, chunkCount);
+    for (let i = 0, at = 16; i < chunkCount; i += 1, at += 4) {
+      stcoBox.view.setUint32(at, track.chunkOffsets[i]);
+    }
+    offsetBoxBytes = stcoBox.bytes;
+  }
+
+  return box(
+    "stbl",
+    track.stsd,
+    sttsBox.bytes,
+    ...(cttsBytes ? [cttsBytes] : []),
+    ...(stssBox ? [stssBox.bytes] : []),
+    stscBox.bytes,
+    stszBox.bytes,
+    offsetBoxBytes
+  );
+};
+
+export class StreamingMp4Builder {
+  private readonly sink: DiskSink;
+  private readonly streamingProgressive: boolean;
+  private tracks: StreamingTrackState[] = [];
+  private byId = new Map<number, StreamingTrackState>();
+  private initialized = false;
+  private fmp4Passthrough = false;
+  private mdatHeaderOffset = 0;
+  private currentFileOffset = 0;
+  private mediaBytes = 0;
+  private fragmentCount = 0;
+  private disposed = false;
+
+  constructor(sink: DiskSink) {
+    this.sink = sink;
+    this.streamingProgressive = sink.supportsRandomAccess;
+  }
+
+  get hasInit(): boolean {
+    return this.initialized;
+  }
+
+  get bytesWritten(): number {
+    return this.sink.bytesWritten;
+  }
+
+  async pushInit(init: Uint8Array): Promise<boolean> {
+    if (this.disposed || this.initialized) return this.initialized;
+
+    const top = boxes(init, 0, init.length);
+    const ftyp = find(top, "ftyp");
+    const moov = find(top, "moov");
+    if (!ftyp || !moov) return false;
+
+    const hasMvex = boxes(init, moov.body, moov.end).some((item) => item.type === "mvex");
+    const parsed = this.streamingProgressive && hasMvex ? readTracks(init, moov) : null;
+
+    if (!parsed) {
+      // Write-only sink (Tier 3 SW stream) or non-fragmented init: stream fMP4 directly with 0 RAM.
+      this.fmp4Passthrough = true;
+      await this.sink.write(init);
+      this.currentFileOffset += init.byteLength;
+      this.initialized = true;
+      return true;
+    }
+
+    this.tracks = parsed.map((t) => ({
+      id: t.id,
+      timescale: t.timescale,
+      handler: t.handler,
+      tkhd: t.tkhd,
+      mdhd: t.mdhd,
+      hdlr: t.hdlr,
+      media: t.media,
+      dinf: t.dinf,
+      stsd: t.stsd,
+      chunkOffsets: [],
+      chunkSampleCounts: [],
+      sttsRuns: [],
+      cttsRuns: [],
+      needsCtts: false,
+      signedCtts: false,
+      sampleSizes: [],
+      syncIndices: [],
+      sampleCount: 0,
+      duration: 0,
+    }));
+    this.byId = new Map(this.tracks.map((t) => [t.id, t]));
+
+    const ftypBytes = init.subarray(ftyp.start, ftyp.end);
+    await this.sink.write(ftypBytes);
+    this.mdatHeaderOffset = ftypBytes.byteLength;
+    // Reserve 16 bytes for [8-byte free][8-byte 32-bit mdat] (or 16-byte 64-bit mdat largesize).
+    await this.sink.write(new Uint8Array(16));
+    this.currentFileOffset = ftypBytes.byteLength + 16;
+    this.initialized = true;
+    return true;
+  }
+
+  async pushFragment(bytes: Uint8Array): Promise<boolean> {
+    if (this.disposed || !this.initialized || !bytes.byteLength) return false;
+
+    if (this.fmp4Passthrough) {
+      await this.sink.write(bytes);
+      this.currentFileOffset += bytes.byteLength;
+      this.mediaBytes += bytes.byteLength;
+      this.fragmentCount += 1;
+      return true;
+    }
+
+    for (const moof of boxes(bytes, 0, bytes.length).filter((item) => item.type === "moof")) {
+      for (const traf of boxes(bytes, moof.body, moof.end).filter((item) => item.type === "traf")) {
+        const kids = boxes(bytes, traf.body, traf.end);
+        const tfhd = find(kids, "tfhd");
+        if (!tfhd) return false;
+        const track = this.byId.get(u32(bytes, tfhd.body + 4));
+        if (!track) return false;
+
+        const tfhdFlags = u32(bytes, tfhd.body) & 0xffffff;
+        let at = tfhd.body + 8;
+        let base = moof.start;
+        if (tfhdFlags & 0x1) {
+          base = u32(bytes, at);
+          at += 4;
+        }
+        if (tfhdFlags & 0x2) at += 4;
+        let defaultDuration = 0;
+        let defaultSize = 0;
+        let defaultFlags = 0;
+        if (tfhdFlags & 0x8) {
+          defaultDuration = u32(bytes, at);
+          at += 4;
+        }
+        if (tfhdFlags & 0x10) {
+          defaultSize = u32(bytes, at);
+          at += 4;
+        }
+        if (tfhdFlags & 0x20) {
+          defaultFlags = u32(bytes, at);
+          at += 4;
+        }
+
+        for (const trun of kids.filter((item) => item.type === "trun")) {
+          const version = bytes[trun.body];
+          const trunFlags = u32(bytes, trun.body) & 0xffffff;
+          const count = u32(bytes, trun.body + 4);
+          if (!count) continue;
+
+          let cursor = trun.body + 8;
+          let data = base;
+          if (trunFlags & 0x1) {
+            data = base + i32(bytes, cursor);
+            cursor += 4;
+          }
+          let firstFlags = defaultFlags;
+          if (trunFlags & 0x4) {
+            firstFlags = u32(bytes, cursor);
+            cursor += 4;
+          }
+
+          const chunkStartInFragment = data;
+          let chunkBytes = 0;
+          const chunkFileOffset = this.currentFileOffset;
+
+          for (let index = 0; index < count; index += 1) {
+            const duration = trunFlags & 0x100 ? u32(bytes, cursor) : defaultDuration;
+            if (trunFlags & 0x100) cursor += 4;
+            const size = trunFlags & 0x200 ? u32(bytes, cursor) : defaultSize;
+            if (trunFlags & 0x200) cursor += 4;
+            const flags =
+              trunFlags & 0x400 ? u32(bytes, cursor) : index === 0 ? firstFlags : defaultFlags;
+            if (trunFlags & 0x400) cursor += 4;
+            let composition = 0;
+            if (trunFlags & 0x800) {
+              composition = version === 1 ? i32(bytes, cursor) : u32(bytes, cursor);
+              cursor += 4;
+            }
+            if (!size || data + size > bytes.length) return false;
+
+            track.sampleCount += 1;
+            track.duration += duration;
+            track.sampleSizes.push(size);
+            if ((flags & 0x00010000) === 0) {
+              track.syncIndices.push(track.sampleCount);
+            }
+
+            const stts = track.sttsRuns;
+            if (stts.length > 0 && stts[stts.length - 1] === duration) {
+              stts[stts.length - 2] += 1;
+            } else {
+              stts.push(1, duration);
+            }
+
+            if (composition !== 0) {
+              track.needsCtts = true;
+              if (composition < 0) track.signedCtts = true;
+            }
+            const ctts = track.cttsRuns;
+            if (ctts.length > 0 && ctts[ctts.length - 1] === composition) {
+              ctts[ctts.length - 2] += 1;
+            } else {
+              ctts.push(1, composition);
+            }
+
+            data += size;
+            chunkBytes += size;
+          }
+
+          // Stream the entire contiguous sample run for this trun directly to disk!
+          await this.sink.write(bytes.subarray(chunkStartInFragment, chunkStartInFragment + chunkBytes));
+          track.chunkOffsets.push(chunkFileOffset);
+          track.chunkSampleCounts.push(count);
+          this.currentFileOffset += chunkBytes;
+          this.mediaBytes += chunkBytes;
+          this.fragmentCount += 1;
+        }
+      }
+    }
+    return true;
+  }
+
+  async finish(): Promise<DiskSinkResult | null> {
+    if (this.disposed || !this.initialized || this.fragmentCount === 0) {
+      return null;
+    }
+    try {
+      if (!this.fmp4Passthrough) {
+        let maxTrackId = 0;
+        let longestMs = 0;
+        for (const track of this.tracks) {
+          if (track.id > maxTrackId) maxTrackId = track.id;
+          if (track.timescale > 0) {
+            longestMs = Math.max(longestMs, (track.duration / track.timescale) * 1000);
+          }
+        }
+
+        const mvhd = buildMvhd(maxTrackId + 1);
+        const mvhdVersion = mvhd[8];
+        const movieTimescale = u32(mvhd, 8 + (mvhdVersion === 1 ? 20 : 12));
+        patchDuration(
+          mvhd,
+          8 + (mvhdVersion === 1 ? 24 : 16),
+          mvhdVersion === 1 ? 64 : 32,
+          (longestMs / 1000) * movieTimescale
+        );
+
+        const traks: Uint8Array[] = [];
+        for (const track of this.tracks) {
+          if (!track.chunkOffsets.length) continue;
+          const tkhd = track.tkhd.slice();
+          const tkhdVersion = tkhd[8];
+          patchDuration(
+            tkhd,
+            8 + (tkhdVersion === 1 ? 28 : 20),
+            tkhdVersion === 1 ? 64 : 32,
+            track.timescale > 0 ? (track.duration / track.timescale) * movieTimescale : 0
+          );
+
+          const mdhd = track.mdhd.slice();
+          const mdhdVersion = mdhd[8];
+          patchDuration(
+            mdhd,
+            8 + (mdhdVersion === 1 ? 24 : 16),
+            mdhdVersion === 1 ? 64 : 32,
+            track.duration
+          );
+
+          const stbl = buildStreamingStbl(track);
+          const minf = box("minf", track.media, track.dinf, stbl);
+          const mdia = box("mdia", mdhd, track.hdlr, minf);
+          traks.push(box("trak", tkhd, mdia));
+        }
+
+        if (!traks.length) return null;
+        const moovBox = box("moov", mvhd, ...traks);
+        await this.sink.write(moovBox);
+
+        // Patch the 16-byte reserved slot at `mdatHeaderOffset`:
+        // - Standard 32-bit `mdat` preceded by an 8-byte `free` box when < 4 GiB
+        // - Standard 64-bit ISO BMFF `mdat` largesize header when >= 4 GiB
+        const header16 = new Uint8Array(16);
+        const hv = new DataView(header16.buffer);
+        if (this.mediaBytes + 8 <= 0xffffffff) {
+          hv.setUint32(0, 8);
+          writeType(header16, 4, "free");
+          hv.setUint32(8, this.mediaBytes + 8);
+          writeType(header16, 12, "mdat");
+        } else {
+          const totalMdat = this.mediaBytes + 16;
+          hv.setUint32(0, 1);
+          writeType(header16, 4, "mdat");
+          hv.setUint32(8, Math.floor(totalMdat / 0x100000000));
+          hv.setUint32(12, totalMdat >>> 0);
+        }
+        await this.sink.writeAt(this.mdatHeaderOffset, header16);
+      }
+
+      this.releaseMetadata();
+      const result = await this.sink.finalize();
+      this.disposed = true;
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  async abort(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.releaseMetadata();
+    await this.sink.abort();
+  }
+
+  private releaseMetadata(): void {
+    this.tracks = [];
+    this.byId.clear();
+  }
+}

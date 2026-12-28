@@ -3,23 +3,187 @@
 // text underneath undistorted; a convex squircle bezel bends pixels at the rim.
 // References and browser limitations: docs/liquid-glass.md.
 
+import { subscribeMediaQuery } from "@/lib/browserCompat";
+import { computeLensMapDimensions, fillLensMapPixels } from "@/lib/lensMapMath";
+
 const NS = "http://www.w3.org/2000/svg";
 const SELECTOR = ".glass, .glass-soft, .glass-strong, .card-light, .card-light-soft, .material-panel";
-const PRIORITY_SELECTOR =
-  ".liquid-brand, .liquid-toolbar, .liquid-mobile-dock, .liquid-popover, .liquid-sheet, .liquid-composer, .liquid-watch-nav";
-const MAX_FILTERS_DESKTOP = 28;
-const MAX_FILTERS_TOUCH = 12;
+export const PRIORITY_SELECTOR =
+  ".liquid-brand, .liquid-navigation .liquid-segmented, .liquid-toolbar, .liquid-mobile-dock, .liquid-popover, .liquid-sheet, .liquid-composer, .liquid-watch-nav";
+export const MAX_FILTERS_DESKTOP = 8;
+export const MAX_FILTERS_TOUCH = 4;
 const MAX_PAINTS_PER_FRAME = 3;
 const SCROLL_SETTLE_MS = 120;
 
-interface LensMap {
+export interface LensMap {
   url: string;
   width: number;
   height: number;
   scale: number;
+  isBlobUrl?: boolean;
 }
 
 const mapCache = new Map<string, LensMap>();
+const inflightMaps = new Map<string, Promise<LensMap | null>>();
+
+interface WorkerPending {
+  resolve: (map: LensMap | null) => void;
+}
+
+let lensWorker: Worker | null = null;
+let lensWorkerFailed = false;
+let workerReqId = 0;
+const workerPending = new Map<number, WorkerPending>();
+
+function supportsLensWorker(): boolean {
+  return (
+    !lensWorkerFailed &&
+    typeof window !== "undefined" &&
+    typeof Worker !== "undefined" &&
+    typeof OffscreenCanvas !== "undefined" &&
+    typeof OffscreenCanvas.prototype.convertToBlob === "function" &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function"
+  );
+}
+
+function getLensWorker(): Worker | null {
+  if (!supportsLensWorker()) return null;
+  if (lensWorker) return lensWorker;
+  try {
+    const worker = new Worker(new URL("./lensMapWorker.ts", import.meta.url), {
+      type: "module",
+    });
+    worker.onmessage = (
+      event: MessageEvent<{
+        id: number;
+        ok: boolean;
+        blob?: Blob;
+        width?: number;
+        height?: number;
+        scale?: number;
+      }>
+    ) => {
+      const { id, ok, blob, width, height, scale } = event.data;
+      const pending = workerPending.get(id);
+      if (!pending) return;
+      workerPending.delete(id);
+      if (ok && blob && width && height && typeof scale === "number") {
+        pending.resolve({
+          url: URL.createObjectURL(blob),
+          width,
+          height,
+          scale,
+          isBlobUrl: true,
+        });
+      } else {
+        pending.resolve(null);
+      }
+    };
+    worker.onerror = () => {
+      lensWorkerFailed = true;
+      for (const [, pending] of workerPending) pending.resolve(null);
+      workerPending.clear();
+      try {
+        worker.terminate();
+      } catch {
+        // ignore termination error
+      }
+      lensWorker = null;
+    };
+    lensWorker = worker;
+    return worker;
+  } catch {
+    lensWorkerFailed = true;
+    return null;
+  }
+}
+
+function cacheLensMap(key: string, result: LensMap): LensMap {
+  if (mapCache.size >= 120) {
+    const oldestKey = mapCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const evicted = mapCache.get(oldestKey);
+      if (evicted?.isBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(evicted.url);
+      }
+      mapCache.delete(oldestKey);
+    }
+  }
+  mapCache.set(key, result);
+  return result;
+}
+
+function scheduleIdleTask(fn: () => void): void {
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(fn, { timeout: 120 });
+  } else {
+    setTimeout(fn, 0);
+  }
+}
+
+function generateLensMapFallback(width: number, height: number, radius: number): Promise<LensMap | null> {
+  return new Promise((resolve) => {
+    scheduleIdleTask(() => {
+      if (typeof document === "undefined") {
+        resolve(null);
+        return;
+      }
+      // Downscaled 96x64 fallback keeps Chrome 64+ WebView main-thread work < 2ms.
+      const dims = computeLensMapDimensions(width, height, radius, 96, 64);
+      const canvas = document.createElement("canvas");
+      canvas.width = dims.cw;
+      canvas.height = dims.ch;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      const image = ctx.createImageData(dims.cw, dims.ch);
+      fillLensMapPixels(image.data, dims);
+      ctx.putImageData(image, 0, 0);
+      resolve({ url: canvas.toDataURL(), width: dims.w, height: dims.h, scale: dims.scale });
+    });
+  });
+}
+
+export function generateLensMapAsync(width: number, height: number, radius: number): Promise<LensMap | null> {
+  const dims = computeLensMapDimensions(width, height, radius, 192, 128);
+  const hit = mapCache.get(dims.key);
+  if (hit) return Promise.resolve(hit);
+  const pending = inflightMaps.get(dims.key);
+  if (pending) return pending;
+
+  const task = (async (): Promise<LensMap | null> => {
+    const worker = getLensWorker();
+    let result: LensMap | null = null;
+    if (worker) {
+      result = await new Promise<LensMap | null>((resolve) => {
+        const id = ++workerReqId;
+        workerPending.set(id, { resolve });
+        try {
+          worker.postMessage({ id, width, height, radius });
+        } catch {
+          workerPending.delete(id);
+          resolve(null);
+        }
+      });
+    }
+    if (!result) {
+      result = await generateLensMapFallback(width, height, radius);
+    }
+    if (!result) return null;
+    return cacheLensMap(dims.key, result);
+  })();
+
+  inflightMaps.set(dims.key, task);
+  task.finally(() => {
+    if (inflightMaps.get(dims.key) === task) {
+      inflightMaps.delete(dims.key);
+    }
+  });
+  return task;
+}
 
 export function supportsBackdropRefraction(): boolean {
   // CSS.supports alone is insufficient: Gecko can parse an SVG backdrop filter
@@ -28,81 +192,6 @@ export function supportsBackdropRefraction(): boolean {
     && /Chrome|Chromium|Edg\//.test(navigator.userAgent)
     && !/Firefox|OPiOS|CriOS|EdgiOS/.test(navigator.userAgent)
     && CSS.supports("backdrop-filter", 'url("#liquid-support-test")');
-}
-
-function makeLensMap(width: number, height: number, radius: number): LensMap | null {
-  // Bucket dimensions to 8px increments so similarly sized cards share one
-  // cached displacement texture instead of recomputing per card.
-  const w = Math.max(8, Math.round(width / 8) * 8);
-  const h = Math.max(8, Math.round(height / 8) * 8);
-  const r = Math.min(Math.round(radius / 2) * 2, w / 2, h / 2);
-  const key = `${w}:${h}:${r}`;
-  const hit = mapCache.get(key);
-  if (hit) return hit;
-
-  // Geometry is only rasterised on size changes, never on pointer movement.
-  // SVG feImage scales the displacement texture smoothly on the GPU, so a
-  // compact 192x128 cap preserves the exact squircle bezel optics while
-  // cutting CPU rasterisation work by >20x during scrolling.
-  const ratio = Math.min(1, 192 / w, 128 / h);
-  const cw = Math.max(2, Math.round(w * ratio));
-  const ch = Math.max(2, Math.round(h * ratio));
-  const canvas = document.createElement("canvas");
-  canvas.width = cw;
-  canvas.height = ch;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  const image = ctx.createImageData(cw, ch);
-  const bezel = Math.min(18, Math.max(5, Math.min(w, h) * 0.22));
-  const magnitude = Math.min(16, Math.max(5, bezel * 0.82));
-  // Content cards have a much larger neutral interior than navigation pills.
-  // Fill it natively, then skip the expensive Snell calculation there. Reading
-  // the four-byte value on this machine also avoids an endianness assumption.
-  const neutral = new Uint8ClampedArray([128, 128, 128, 255]);
-  new Uint32Array(image.data.buffer).fill(new Uint32Array(neutral.buffer)[0]);
-  const core = Math.max(r, bezel);
-
-  for (let y = 0; y < ch; y++) {
-    for (let x = 0; x < cw; x++) {
-      const px = (x + 0.5) / ratio - w / 2;
-      const py = (y + 0.5) / ratio - h / 2;
-      if (Math.abs(px) <= w / 2 - core && Math.abs(py) <= h / 2 - core) continue;
-      const qx = Math.abs(px) - (w / 2 - r);
-      const qy = Math.abs(py) - (h / 2 - r);
-      const ox = Math.max(qx, 0);
-      const oy = Math.max(qy, 0);
-      const length = Math.hypot(ox, oy);
-      const sdf = length + Math.min(Math.max(qx, qy), 0) - r;
-      const distance = Math.max(0, -sdf);
-      let nx = 0;
-      let ny = 0;
-      if (length > 0.0001) {
-        nx = (ox / length) * Math.sign(px);
-        ny = (oy / length) * Math.sign(py);
-      } else if (qx > qy) nx = Math.sign(px);
-      else ny = Math.sign(py);
-
-      // Convex squircle thickness profile and Snell's law (air -> n=1.5).
-      // Only a thin bezel refracts; a smooth taper prevents a visible inner seam.
-      const t = Math.min(1, distance / bezel);
-      const u = 1 - Math.max(0.001, t);
-      const slope = Math.pow(u, 3) / Math.pow(Math.max(0.001, 1 - Math.pow(u, 4)), 0.75);
-      const incidence = Math.atan(slope);
-      const refracted = Math.asin(Math.sin(incidence) / 1.5);
-      const bend = sdf <= 0 && t < 1
-        ? Math.sin(incidence - refracted) * (1 - t * t) : 0;
-      const i = (y * cw + x) * 4;
-      image.data[i] = Math.round(128 - nx * bend * 127);
-      image.data[i + 1] = Math.round(128 - ny * bend * 127);
-      image.data[i + 2] = 128;
-      image.data[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(image, 0, 0);
-  const result = { url: canvas.toDataURL(), width: w, height: h, scale: magnitude * 2 };
-  if (mapCache.size >= 120) mapCache.delete(mapCache.keys().next().value!);
-  mapCache.set(key, result);
-  return result;
 }
 
 function svgElement(name: string, attributes: Record<string, string | number>) {
@@ -136,28 +225,11 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
   let active: HTMLElement | null = null;
   let pressed: HTMLElement | null = null;
 
-  const paintLens = (element: HTMLElement) => {
+  const applyLensMap = (element: HTMLElement, width: number, height: number, size: string, map: LensMap) => {
     const entry = elements.get(element);
-    if (!entry || !visible.has(element) || !refractive || reducedTransparency.matches) return;
+    if (!entry || !visible.has(element) || !element.isConnected) return;
     if (document.documentElement.dataset.glassOptics === "off") return;
-    const isPriority = element.matches(PRIORITY_SELECTOR);
-    if (!entry.filter && defs.childElementCount >= maxFilters() && !isPriority) return;
-    // Filters are in local CSS coordinates. A materializing/pressed element
-    // has a transformed client rect; using that rect would permanently crop
-    // its filter when the animation finishes without a layout resize.
-    const width = element.offsetWidth;
-    const height = element.offsetHeight;
-    if (width < 3 || height < 3) return;
-    const style = getComputedStyle(element);
-    // Percent radii mean capsules, not a radius of 50 CSS pixels.
-    const radiusText = style.borderTopLeftRadius;
-    const radius = radiusText.includes("%")
-      ? Math.min(width, height) * parseFloat(radiusText) / 100
-      : parseFloat(radiusText) || 24;
-    const size = `${Math.round(width / 8) * 8}:${Math.round(height / 8) * 8}:${Math.round(radius / 2) * 2}`;
-    if (entry.size === size && entry.filter) return;
-    const map = makeLensMap(width, height, radius);
-    if (!map) return;
+    if (!entry.filter && defs.childElementCount >= maxFilters()) return;
     const id = entry.filter?.id ?? `otaku-liquid-lens-${++nextId}`;
     const filter = svgElement("filter", {
       id, x: 0, y: 0, width, height,
@@ -184,6 +256,37 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     entry.size = size;
     element.style.setProperty("--liquid-filter", `url("#${id}")`);
     element.dataset.liquidLens = "ready";
+  };
+
+  const paintLens = (element: HTMLElement) => {
+    const entry = elements.get(element);
+    if (!entry || !visible.has(element) || !refractive || reducedTransparency.matches) return;
+    if (document.documentElement.dataset.glassOptics === "off") return;
+    if (!element.matches(PRIORITY_SELECTOR)) return;
+    if (!entry.filter && defs.childElementCount >= maxFilters()) return;
+    // Filters are in local CSS coordinates. A materializing/pressed element
+    // has a transformed client rect; using that rect would permanently crop
+    // its filter when the animation finishes without a layout resize.
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
+    if (width < 3 || height < 3) return;
+    const style = getComputedStyle(element);
+    // Percent radii mean capsules, not a radius of 50 CSS pixels.
+    const radiusText = style.borderTopLeftRadius;
+    const radius = radiusText.includes("%")
+      ? Math.min(width, height) * parseFloat(radiusText) / 100
+      : parseFloat(radiusText) || 24;
+    const size = `${Math.round(width / 8) * 8}:${Math.round(height / 8) * 8}:${Math.round(radius / 2) * 2}`;
+    if (entry.size === size && entry.filter) return;
+    const cached = mapCache.get(size);
+    if (cached) {
+      applyLensMap(element, width, height, size, cached);
+      return;
+    }
+    void generateLensMapAsync(width, height, radius).then((map) => {
+      if (!map) return;
+      applyLensMap(element, width, height, size, map);
+    });
   };
 
   const schedulePaintFlush = () => {
@@ -213,10 +316,13 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     schedulePaintFlush();
   };
 
-  const resizeObserver = new ResizeObserver((entries) => {
-    entries.forEach((entry) => pendingLayouts.add(entry.target as HTMLElement));
-    schedulePaintFlush();
-  });
+  const resizeObserver =
+    typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver((entries) => {
+          entries.forEach((entry) => pendingLayouts.add(entry.target as HTMLElement));
+          schedulePaintFlush();
+        })
+      : null;
 
   const intersectionObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -240,11 +346,14 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
   const hasOwnMaterial = (element: HTMLElement) =>
     !element.parentElement?.closest(SELECTOR) || element.classList.contains("liquid-popover");
 
+  const isChromeSurface = (element: HTMLElement) =>
+    element.matches(SELECTOR) && element.matches(PRIORITY_SELECTOR) && hasOwnMaterial(element);
+
   const runSync = () => {
     syncFrame = 0;
     for (const [element, entry] of elements) {
-      if (!element.isConnected || !element.matches(SELECTOR) || !hasOwnMaterial(element)) {
-        resizeObserver.unobserve(element);
+      if (!element.isConnected || !isChromeSurface(element)) {
+        resizeObserver?.unobserve(element);
         intersectionObserver.unobserve(element);
         visible.delete(element);
         pendingLayouts.delete(element);
@@ -254,12 +363,12 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
         elements.delete(element);
       }
     }
-    document.querySelectorAll<HTMLElement>(SELECTOR).forEach((element) => {
-      // Thin overlays inside a single glass group share the parent's material.
-      if (!hasOwnMaterial(element)) return;
+    document.querySelectorAll<HTMLElement>(PRIORITY_SELECTOR).forEach((element) => {
+      // Only floating navigation chrome receives live SVG bezel refraction.
+      if (!isChromeSurface(element)) return;
       if (elements.has(element)) return;
       elements.set(element, { filter: null, size: "" });
-      resizeObserver.observe(element);
+      resizeObserver?.observe(element);
       intersectionObserver.observe(element);
     });
   };
@@ -269,16 +378,35 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
     syncFrame = requestAnimationFrame(runSync);
   };
 
+  const nodeTouchesChrome = (node: Node): boolean => {
+    if (!(node instanceof HTMLElement)) return false;
+    return (
+      elements.has(node) ||
+      node.matches(PRIORITY_SELECTOR) ||
+      node.querySelector(PRIORITY_SELECTOR) !== null
+    );
+  };
+
   const mutationObserver = new MutationObserver((records) => {
-    // Only rescan when nodes are added/removed or a class change touches a
-    // glass surface — ignore unrelated attribute churn during scroll/playback.
-    for (const record of records) {
+    // Only rescan when added/removed nodes or class changes touch
+    // floating navigation chrome — ignore unrelated DOM/image churn during scroll.
+    for (let i = 0; i < records.length; i += 1) {
+      const record = records[i];
       if (record.type === "childList") {
-        scheduleSync();
-        return;
-      }
-      if (record.type === "attributes" && record.target instanceof HTMLElement) {
-        if (elements.has(record.target) || record.target.matches(SELECTOR)) {
+        for (let j = 0; j < record.addedNodes.length; j += 1) {
+          if (nodeTouchesChrome(record.addedNodes[j])) {
+            scheduleSync();
+            return;
+          }
+        }
+        for (let j = 0; j < record.removedNodes.length; j += 1) {
+          if (nodeTouchesChrome(record.removedNodes[j])) {
+            scheduleSync();
+            return;
+          }
+        }
+      } else if (record.type === "attributes" && record.target instanceof HTMLElement) {
+        if (elements.has(record.target) || record.target.matches(PRIORITY_SELECTOR)) {
           scheduleSync();
           return;
         }
@@ -291,11 +419,15 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
   runSync();
 
   const onScroll = () => {
-    scrolling = true;
+    if (!scrolling) {
+      scrolling = true;
+      document.documentElement.dataset.glassScrolling = "on";
+    }
     if (scrollTimer) window.clearTimeout(scrollTimer);
     scrollTimer = window.setTimeout(() => {
       scrollTimer = 0;
       scrolling = false;
+      delete document.documentElement.dataset.glassScrolling;
       if (pendingLayouts.size > 0) schedulePaintFlush();
     }, SCROLL_SETTLE_MS);
   };
@@ -343,23 +475,27 @@ export function mountLiquidOptics(defs: SVGDefsElement): () => void {
   document.addEventListener("pointerup", onPointerUp, { passive: true });
   document.addEventListener("pointercancel", onPointerUp, { passive: true });
   document.addEventListener("pointerleave", clearActive);
-  reducedTransparency.addEventListener("change", onPreferencesChange);
+  const unsubscribeReducedTransparency = subscribeMediaQuery(
+    reducedTransparency,
+    onPreferencesChange
+  );
 
   return () => {
     mutationObserver.disconnect();
-    resizeObserver.disconnect();
+    resizeObserver?.disconnect();
     intersectionObserver.disconnect();
     cancelAnimationFrame(layoutFrame);
     cancelAnimationFrame(syncFrame);
     cancelAnimationFrame(pointerFrame);
     if (scrollTimer) window.clearTimeout(scrollTimer);
+    delete document.documentElement.dataset.glassScrolling;
     window.removeEventListener("scroll", onScroll);
     document.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("pointerdown", onPointerDown);
     document.removeEventListener("pointerup", onPointerUp);
     document.removeEventListener("pointercancel", onPointerUp);
     document.removeEventListener("pointerleave", clearActive);
-    reducedTransparency.removeEventListener("change", onPreferencesChange);
+    unsubscribeReducedTransparency();
     clearActive();
     onPointerUp();
     for (const [element, entry] of elements) {

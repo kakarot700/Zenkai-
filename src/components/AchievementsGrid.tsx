@@ -45,8 +45,8 @@ const AchievementsGrid: React.FC<AchievementsGridProps> = ({ ctx }) => {
         </div>
         <div className="hidden h-1.5 w-32 overflow-hidden rounded-full bg-white/[0.07] sm:block">
           <div
-            className="h-full rounded-full bg-[var(--accent)] transition-all duration-700"
-            style={{ width: `${pct}%` }}
+            className="h-full w-full origin-left rounded-full bg-[var(--accent)] transition-transform duration-700"
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }}
           />
         </div>
       </header>
@@ -84,8 +84,8 @@ const AchievementsGrid: React.FC<AchievementsGridProps> = ({ ctx }) => {
                 <>
                   <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.07]">
                     <div
-                      className="h-full rounded-full bg-[var(--accent)]/70"
-                      style={{ width: `${progress}%` }}
+                      className="h-full w-full origin-left rounded-full bg-[var(--accent)]/70"
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(1, progress / 100))})` }}
                     />
                   </div>
                   <p className="tnum mt-1.5 text-[10.5px] text-[var(--ink-faint)]">

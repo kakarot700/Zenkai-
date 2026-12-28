@@ -8,6 +8,7 @@
 //  failover without ever showing an error or spinner.
 // ─────────────────────────────────────────────────────────────
 
+import type { Variant } from "./hls.js";
 import type { SkipSpan } from "./nativeSource.js";
 
 export interface EngineTelemetry {
@@ -26,16 +27,19 @@ export interface HotBackupStream {
   label: string;
   playlist: string;
   tracks: { url: string; label: string }[];
+  thumbnails?: string | null;
   intro?: SkipSpan | null;
   outro?: SkipSpan | null;
   latencyMs?: number;
+  variants?: Variant[];
 }
 
 const STORAGE_KEY = "otaku-auto-server-telemetry-v1";
 const EWMA_ALPHA = 0.35;
 const BASE_COOLDOWN_MS = 45_000;
 const MAX_COOLDOWN_MS = 10 * 60_000;
-const STALE_MS = 24 * 60 * 60_000;
+export const ENGINE_TELEMETRY_STALE_MS = 24 * 60 * 60_000;
+const STALE_MS = ENGINE_TELEMETRY_STALE_MS;
 
 /** Prior quality preference before any live measurements exist on this device. */
 const PRIOR_BONUS: Record<string, number> = {
@@ -161,6 +165,55 @@ export function rankEngines(
 }
 
 /**
+ * Extract the canonical provider family name from a source/engine ID so Wave 1
+ * racing covers distinct upstream families instead of redundant mirrors
+ * (e.g. `megaplay`, `megaplay-ani`, `megaplay-mirror` all map to `megaplay`).
+ */
+export function extractProviderFamily(sourceId: string): string {
+  const clean = sourceId.trim().toLowerCase();
+  if (!clean) return "unknown";
+  const sep = clean.search(/[-:_/]/);
+  return sep > 0 ? clean.slice(0, sep) : clean;
+}
+
+/**
+ * Partition ranked candidates into a family-diverse Wave 1 (up to `maxWave1`
+ * distinct provider families before filling any remaining slots) and Wave 2.
+ */
+export function selectFamilyDiverseWave1<T extends { id: string }>(
+  candidates: readonly T[],
+  maxWave1 = 5
+): { wave1: T[]; wave2: T[] } {
+  const limit = Math.max(1, maxWave1);
+  if (candidates.length <= limit) {
+    return { wave1: [...candidates], wave2: [] };
+  }
+
+  const wave1: T[] = [];
+  const overflow: T[] = [];
+  const seenFamilies = new Set<string>();
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const item = candidates[i];
+    const family = extractProviderFamily(item.id);
+    if (wave1.length < limit && !seenFamilies.has(family)) {
+      seenFamilies.add(family);
+      wave1.push(item);
+    } else {
+      overflow.push(item);
+    }
+  }
+
+  // If fewer than `limit` distinct families exist, backfill Wave 1 from top-ranked overflow
+  while (wave1.length < limit && overflow.length > 0) {
+    const next = overflow.shift();
+    if (next) wave1.push(next);
+  }
+
+  return { wave1, wave2: overflow };
+}
+
+/**
  * Select the fastest verified hot-standby backup that hasn't already failed.
  */
 export function pickHotBackup(
@@ -198,6 +251,24 @@ export function isPlayableManifestProbe(
 /* ── Browser-side persistent telemetry store ───────────────────────────────── */
 
 let memoryCache: EngineTelemetryMap | null = null;
+const telemetryListeners = new Set<() => void>();
+
+export function subscribeEngineTelemetry(listener: () => void): () => void {
+  telemetryListeners.add(listener);
+  return () => {
+    telemetryListeners.delete(listener);
+  };
+}
+
+function notifyEngineTelemetry(): void {
+  for (const listener of telemetryListeners) {
+    try {
+      listener();
+    } catch {
+      /* ignore listener errors */
+    }
+  }
+}
 
 export function readEngineTelemetry(): EngineTelemetryMap {
   if (memoryCache) return memoryCache;
@@ -233,6 +304,7 @@ function writeEngineTelemetry(map: EngineTelemetryMap): void {
   } catch {
     /* ignore quota errors */
   }
+  notifyEngineTelemetry();
 }
 
 export function recordAutoServerSuccess(sourceId: string, latencyMs: number, now = Date.now()): void {
@@ -256,4 +328,5 @@ export function resetAutoServerTelemetry(): void {
   } catch {
     /* ignore */
   }
+  notifyEngineTelemetry();
 }

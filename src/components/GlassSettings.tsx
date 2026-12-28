@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   BsArrowCounterclockwise,
@@ -9,7 +9,10 @@ import {
   BsX,
 } from "react-icons/bs";
 import useFocusTrap from "@/hooks/useFocusTrap";
+import { useResolvedGraphicsState } from "@/hooks/useGraphicsState";
 import useGlassPreferences, { WALLPAPER_OPTIONS } from "@/lib/glassPreferences";
+import usePlayerSettings from "@/lib/playerSettings";
+import type { GraphicsTier, GraphicsTierPreference } from "@/lib/graphicsTier";
 import {
   MAX_CUSTOM_WALLPAPERS,
   canAddCustomWallpaper,
@@ -23,16 +26,19 @@ import {
   subscribeCustomWallpapers,
   type CustomWallpaperItem,
 } from "@/lib/customWallpaper";
-import { supportsBackdropRefraction } from "@/lib/liquidOptics";
 import useToasts from "@/lib/toast";
 
-const solidMaterialQuery =
-  "(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)";
-const readSolidPreference = () => window.matchMedia(solidMaterialQuery).matches;
-const subscribeToSolidPreference = (onChange: () => void) => {
-  const media = window.matchMedia(solidMaterialQuery);
-  media.addEventListener("change", onChange);
-  return () => media.removeEventListener("change", onChange);
+const TIER_CHOICES: readonly { id: GraphicsTierPreference; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "full", label: "Full" },
+  { id: "balanced", label: "Balanced" },
+  { id: "lite", label: "Lite" },
+] as const;
+
+const TIER_LABELS: Record<GraphicsTier, string> = {
+  full: "Full",
+  balanced: "Balanced",
+  lite: "Lite",
 };
 
 export default function GlassSettings({ onClose }: { onClose: () => void }) {
@@ -50,19 +56,53 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
     setCustomWallpaperDim,
     reset,
   } = useGlassPreferences();
+  const performance = usePlayerSettings((s) => s.performance);
+  const setPerformance = usePlayerSettings((s) => s.setPerformance);
+  const graphics = useResolvedGraphicsState();
   const push = useToasts((s) => s.push);
   const rangeId = useId();
   const dimId = useId();
   const titleId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const trapRef = useFocusTrap<HTMLDivElement>(true);
-  const refractive = supportsBackdropRefraction();
-  const preferSolidMaterials = useSyncExternalStore(
-    subscribeToSolidPreference,
-    readSolidPreference,
-    () => false
-  );
-  const liveOptics = refractive && optics && !preferSolidMaterials;
+  const refractive = graphics.supportsRefraction;
+  const preferSolidMaterials = graphics.solidAccessibility;
+  const liveOptics = graphics.opticsActive;
+  const selectedTierPref: GraphicsTierPreference = performance.liteGlass
+    ? "lite"
+    : performance.graphicsTier;
+
+  const opticsMeta = (() => {
+    switch (graphics.opticsInactiveReason) {
+      case "accessibility":
+        return "System accessibility overrides optics";
+      case "lite-mode":
+        return "Inactive in Lite tier (smooth CSS glass)";
+      case "tier-balanced":
+        return "Inactive in Balanced tier (CSS glass)";
+      case "unsupported":
+        return "Layered fallback in this browser";
+      case "user-disabled":
+        return "Turned off";
+      default:
+        return "Live refraction on floating chrome";
+    }
+  })();
+
+  const footnoteStatus = (() => {
+    if (preferSolidMaterials) return "System accessibility preference honored";
+    if (liveOptics) return "Live chrome refraction · Full tier";
+    if (graphics.liteActive) return "Smooth Liquid Glass · Lite tier";
+    if (graphics.tier === "balanced") return "Layered CSS glass · Balanced tier";
+    return "Layered glass material";
+  })();
+
+  const handleSelectTier = (choice: GraphicsTierPreference) => {
+    setPerformance({
+      graphicsTier: choice,
+      liteGlass: choice === "lite",
+    });
+  };
 
   const [photos, setPhotos] = useState<CustomWallpaperItem[]>(getCachedCustomWallpapers);
   const [uploading, setUploading] = useState(false);
@@ -136,6 +176,7 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
   const handleReset = async () => {
     await clearCustomWallpaper();
     reset();
+    setPerformance({ graphicsTier: "auto", liteGlass: false });
   };
 
   return (
@@ -195,25 +236,63 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
+        <div className="border-t border-white/12 py-4">
+          <div className="flex items-center justify-between gap-2">
+            <p id={`${rangeId}-tier`} className="glass-settings__row-label">
+              Graphics tier
+            </p>
+            <span className="tnum text-[10.5px] text-[var(--ink-faint)]">
+              {selectedTierPref === "auto"
+                ? `Auto · ${TIER_LABELS[graphics.detectedTier]}`
+                : TIER_LABELS[graphics.tier]}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-labelledby={`${rangeId}-tier`}
+            className="mt-2.5 grid grid-cols-4 gap-1 rounded-full bg-white/[0.06] p-1 ring-1 ring-white/10"
+          >
+            {TIER_CHOICES.map((choice) => {
+              const active = selectedTierPref === choice.id;
+              return (
+                <button
+                  key={choice.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSelectTier(choice.id)}
+                  className={`press rounded-full px-2 py-1.5 text-[11px] font-semibold transition ${
+                    active
+                      ? "bg-[#7eb8ff]/25 text-white ring-1 ring-[#7eb8ff]/50"
+                      : "text-[var(--ink-soft)] hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  {choice.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="glass-settings__row-meta">
+            {graphics.liteActive
+              ? "Real sub-res backdrop blur · optics off"
+              : graphics.tier === "balanced"
+                ? "CSS layered glass without SVG optics"
+                : "Chrome-only live refraction on desktop"}
+          </p>
+        </div>
+
         <div className="glass-settings__row">
           <div>
             <p id={`${rangeId}-optics`} className="glass-settings__row-label">
               Optical refraction
             </p>
-            <p className="glass-settings__row-meta">
-              {preferSolidMaterials
-                ? "System accessibility overrides optics"
-                : refractive
-                  ? "Light bends at the edges"
-                  : "Layered fallback in this browser"}
-            </p>
+            <p className="glass-settings__row-meta">{opticsMeta}</p>
           </div>
           <button
             type="button"
             role="switch"
             aria-labelledby={`${rangeId}-optics`}
             aria-checked={liveOptics}
-            disabled={!refractive || preferSolidMaterials}
+            disabled={!refractive || preferSolidMaterials || graphics.tier !== "full"}
             onClick={() => setOptics(!optics)}
             className="liquid-switch disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -298,7 +377,7 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
                           src={item.url}
                           alt={item.label}
                           className="h-full w-full object-cover"
-                        />
+                          decoding="async" />
                         {selected && (
                           <span
                             aria-hidden="true"
@@ -392,11 +471,7 @@ export default function GlassSettings({ onClose }: { onClose: () => void }) {
                 liveOptics ? "bg-[#478c83]" : "bg-[#8194a8]"
               }`}
             />
-            {preferSolidMaterials
-              ? "System accessibility preference honored"
-              : liveOptics
-                ? "Live backdrop refraction"
-                : "Layered glass material"}
+            {footnoteStatus}
             <br />
             Saved on this device. Respects system accessibility.
           </p>

@@ -254,7 +254,15 @@ export const ListRow: React.FC<{
   >
     {thumb !== undefined && (
       <span className="h-[56px] w-10 shrink-0 overflow-hidden rounded-[10px] bg-white/[0.06]">
-        {thumb && <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />}
+        {thumb && (
+          <img
+            src={thumb}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-cover"
+          />
+        )}
       </span>
     )}
     <div className="min-w-0 flex-1">
@@ -303,7 +311,7 @@ export const Panel: React.FC<{
 /* ── actionable card ───────────────────────────────────────── */
 export const ActionCard: React.FC<{
   icon: React.ReactNode;
-  title: string;
+  title: React.ReactNode;
   description: string;
   action?: React.ReactNode;
   className?: string;
@@ -342,31 +350,70 @@ function SlidingSegments<T extends string>({
   segments, value, onChange, className, size = "md", label = "Options", light = false,
 }: SegmentedProps<T> & { light?: boolean }) {
   const ref = React.useRef<HTMLDivElement>(null);
+  const metricsRef = React.useRef<Map<string, { x: number; width: number; height: number }>>(new Map());
+  const baseWidth = size === "sm" ? 80 : 100;
   const [lens, setLens] = React.useState({ x: 5, width: 0, height: 34 });
   const keys = segments.map((s) => s.id).join(":");
 
-  React.useLayoutEffect(() => {
+  const syncMetrics = React.useCallback((activeId: string) => {
     const container = ref.current;
     if (!container) return;
-    const measure = () => {
-      const selected = container.querySelector<HTMLElement>('[aria-selected="true"]');
-      if (!selected) return;
-      setLens((previous) => {
-        const next = { x: selected.offsetLeft, width: selected.offsetWidth, height: selected.offsetHeight };
-        return previous.x === next.x && previous.width === next.width && previous.height === next.height
-          ? previous : next;
+    const buttons = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    const map = metricsRef.current;
+    map.clear();
+    buttons.forEach((button) => {
+      const id = button.dataset.segmentId;
+      if (!id) return;
+      map.set(id, {
+        x: button.offsetLeft,
+        width: button.offsetWidth,
+        height: button.offsetHeight,
       });
+    });
+    const next = map.get(activeId);
+    if (!next) return;
+    setLens((previous) =>
+      previous.x === next.x && previous.width === next.width && previous.height === next.height
+        ? previous
+        : next
+    );
+  }, []);
+
+  React.useEffect(() => {
+    const container = ref.current;
+    if (!container) return;
+    const measureAll = () => {
+      const active = container.querySelector<HTMLElement>('[aria-selected="true"]');
+      const activeId = active?.dataset.segmentId ?? "";
+      syncMetrics(activeId);
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(container, { box: "border-box" });
-    container.querySelectorAll("button").forEach((button) => observer.observe(button, { box: "border-box" }));
-    window.addEventListener("resize", measure);
+    const rafId = window.requestAnimationFrame(measureAll);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureAll) : null;
+    if (observer) {
+      observer.observe(container, { box: "border-box" });
+      container.querySelectorAll("button").forEach((button) => observer.observe(button, { box: "border-box" }));
+    }
+    window.addEventListener("resize", measureAll);
     return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener("resize", measureAll);
     };
-  }, [value, keys, size]);
+  }, [keys, size, syncMetrics]);
+
+  React.useEffect(() => {
+    const cached = metricsRef.current.get(value);
+    if (cached && cached.width > 0) {
+      setLens((previous) =>
+        previous.x === cached.x && previous.width === cached.width && previous.height === cached.height
+          ? previous
+          : cached
+      );
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => syncMetrics(value));
+    return () => window.cancelAnimationFrame(rafId);
+  }, [value, syncMetrics]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (segments.length === 0) return;
@@ -382,15 +429,20 @@ function SlidingSegments<T extends string>({
     ref.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus({ preventScroll: true });
   };
 
+  const scaleX = lens.width > 0 ? lens.width / baseWidth : 0;
+
   return (
     <div ref={ref} role="tablist" aria-label={label} onKeyDown={onKeyDown}
       className={cn("liquid-segmented", light ? "liquid-segmented--light" : "glass", size === "sm" && "liquid-segmented--sm", className)}>
       <span aria-hidden="true" className="liquid-selection" style={{
-        transform: `translateX(${lens.x}px)`, width: lens.width, height: lens.height,
+        width: baseWidth,
+        height: lens.height,
+        transformOrigin: "left center",
+        transform: `translate3d(${lens.x}px, 0, 0) scaleX(${scaleX})`,
         opacity: lens.width ? 1 : 0,
       }} />
       {segments.map((segment) => (
-        <button key={segment.id} type="button" role="tab" aria-selected={segment.id === value}
+        <button key={segment.id} data-segment-id={segment.id} type="button" role="tab" aria-selected={segment.id === value}
           tabIndex={segment.id === value ? 0 : -1}
           onClick={() => onChange(segment.id)} className="liquid-segment">
           {segment.label}
@@ -419,6 +471,14 @@ export const Composer: React.FC<{
   className?: string;
   autoFocus?: boolean;
   actionLabel?: string;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
+  onFocus?: () => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  autoComplete?: string;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
+  inputRole?: string;
 }> = ({
   value,
   onChange,
@@ -427,6 +487,14 @@ export const Composer: React.FC<{
   className,
   autoFocus,
   actionLabel = "Search",
+  inputRef,
+  onFocus,
+  onKeyDown,
+  autoComplete = "off",
+  ariaExpanded,
+  ariaControls,
+  ariaActiveDescendant,
+  inputRole,
 }) => {
   const voice = useVoiceInput(onChange);
 
@@ -443,8 +511,17 @@ export const Composer: React.FC<{
     >
       <BsSearch size={15} className="shrink-0 text-white/65" />
       <input
+        ref={inputRef}
         value={value}
         autoFocus={autoFocus}
+        autoComplete={autoComplete}
+        role={inputRole}
+        aria-expanded={ariaExpanded}
+        aria-controls={ariaControls}
+        aria-activedescendant={ariaActiveDescendant}
+        aria-autocomplete={inputRole === "combobox" ? "list" : undefined}
+        onFocus={onFocus}
+        onKeyDown={onKeyDown}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={placeholder}

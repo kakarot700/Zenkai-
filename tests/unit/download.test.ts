@@ -5,6 +5,8 @@ import {
   canSaveDirectly,
   downloadName,
   hostLabel,
+  saveBlob,
+  saveBlobAsync,
   saveUrl,
   saveWithGesture,
 } from "../../src/lib/download";
@@ -170,4 +172,53 @@ test("saving from a tap prefers the share sheet, then the download manager", asy
   navigatorStub.canShare = () => true;
   navigatorStub.share = async () => { throw new DOMException("cancelled", "AbortError"); };
   await assert.rejects(() => saveWithGesture(blob, "Otaku - A.ts"), /cancelled/);
+});
+
+test("saveBlobAsync, saveUrl, and saveBlob preserve native permission rejection messages", async (t) => {
+  const deniedMessage =
+    "Storage permission is required to save files to Downloads on this Android version.";
+  const originalFetch = globalThis.fetch;
+  const originalWindow = (globalThis as any).window;
+  (globalThis as any).window = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => "android",
+      Plugins: {
+        ZenkaiDownloader: {
+          beginFile: async () => {
+            throw { message: deniedMessage };
+          },
+          appendChunk: async () => ({ writtenBytes: 0 }),
+          finishFile: async () => ({ saved: true, filename: "shot.png" }),
+          abortFile: async () => undefined,
+        },
+      },
+    },
+  };
+  globalThis.fetch = (async () =>
+    new Response(new Uint8Array([1, 2, 3]), {
+      headers: { "content-type": "video/mp4" },
+    })) as unknown as typeof fetch;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = originalWindow;
+  });
+
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+  await assert.rejects(
+    () => saveBlobAsync(blob, "shot.png"),
+    (err: unknown) => err instanceof Error && err.message === deniedMessage
+  );
+
+  await assert.rejects(
+    () => saveUrl("https://raw.githubusercontent.com/o/r/main/a.mp4", "ep.mp4"),
+    (err: unknown) => err instanceof Error && err.message === deniedMessage
+  );
+
+  const reported = await new Promise<Error>((resolve) => {
+    saveBlob(blob, "shot.png", resolve);
+  });
+  assert.equal(reported.message, deniedMessage);
 });

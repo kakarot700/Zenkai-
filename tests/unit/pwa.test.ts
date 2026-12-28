@@ -184,3 +184,22 @@ test("Web App Manifest meets Android PWA installability and shortcut standards",
   assert.ok(manifest.shortcuts.length >= 3, "Android launcher shortcuts must be declared");
   assert.ok(ANDROID_APK_COMMANDS.apk.includes("android:apk"));
 });
+
+test("favicon reuses /icon-192.png and icon-maskable-512.png is an 8-bit PNG under 220 KiB", () => {
+  const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+  assert.match(indexHtml, /<link\s+rel="icon"\s+type="image\/png"\s+href="\/icon-192\.png"\s*\/>/);
+
+  const brandLogosSource = readFileSync(resolve(process.cwd(), "src/lib/brandLogos.ts"), "utf8");
+  assert.match(brandLogosSource, /favicon:\s*"\/icon-192\.png"/);
+
+  const maskablePng = readFileSync(resolve(process.cwd(), "public/icon-maskable-512.png"));
+  // PNG signature + IHDR chunk: bytes 16..19 width, 20..23 height, byte 24 bit depth, byte 25 color type
+  assert.equal(maskablePng.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(maskablePng.readUInt32BE(16), 512);
+  assert.equal(maskablePng.readUInt32BE(20), 512);
+  assert.equal(maskablePng[24], 8, "icon-maskable-512.png must use 8-bit color depth");
+  assert.ok(
+    maskablePng.length < 220 * 1024,
+    `icon-maskable-512.png should be under 220 KiB, got ${maskablePng.length} bytes`
+  );
+});

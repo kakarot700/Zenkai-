@@ -1,14 +1,23 @@
 import { findCatalogMatch } from "@/lib/animeIdentity";
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   BsArrowRight,
+  BsCheckCircleFill,
+  BsCircle,
   BsCollectionPlayFill,
   BsLightningChargeFill,
   BsStarFill,
 } from "react-icons/bs";
 import RemindButton from "./RemindButton";
-import { Card, IconBadge } from "./ui";
+import { Card, IconBadge, LightSegmented } from "./ui";
+import useUserList, { STATUS_META } from "@/lib/userlist";
+import {
+  computeFranchiseProgress,
+  lookupFranchiseUserEntry,
+  sortFranchiseEntries,
+  type WatchOrderMode,
+} from "@/lib/watchOrder";
 import type { AniListDossier } from "@/server/anilist";
 import type { RelatedShow, ShowDetail } from "@/server/allanime";
 import { formatRelativeAiring, formatReleaseWindow } from "@/server/schedule";
@@ -81,7 +90,11 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
   dossier,
   catalogRelated,
 }) => {
-  const entries = useMemo<UnifiedSeasonEntry[]>(() => {
+  const [orderMode, setOrderMode] = useState<WatchOrderMode>("chronological");
+  const userEntries = useUserList((s) => s.entries);
+  const setStatus = useUserList((s) => s.setStatus);
+
+  const rawEntries = useMemo<UnifiedSeasonEntry[]>(() => {
     const catalogShows = catalogRelated.map((r) => r.show);
 
     const usedCatalogIds = new Set<string>([currentShow._id]);
@@ -232,19 +245,18 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
       });
     }
 
-    // Sort core mainline entries (Prequel / Current / Sequel) chronologically first,
-    // followed by side stories, movies, and spin-offs.
-    return list.sort((a, b) => {
-      const aMain = a.relationOrder <= 30 ? 0 : 1;
-      const bMain = b.relationOrder <= 30 ? 0 : 1;
-      if (aMain !== bMain) return aMain - bMain;
-      if (a.year && b.year && a.year !== b.year) return a.year - b.year;
-      if (a.year && b.year && a.seasonIndex !== b.seasonIndex) {
-        return a.seasonIndex - b.seasonIndex;
-      }
-      return a.relationOrder - b.relationOrder;
-    });
+    return list;
   }, [currentShow, dossier, catalogRelated]);
+
+  const entries = useMemo(
+    () => sortFranchiseEntries(rawEntries, orderMode),
+    [rawEntries, orderMode]
+  );
+
+  const progress = useMemo(
+    () => computeFranchiseProgress(entries, userEntries),
+    [entries, userEntries]
+  );
 
   // Only show when there is at least one related season/movie/entry besides the current show
   if (entries.length <= 1) return null;
@@ -256,16 +268,46 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
   const nonCurrentCount = entries.length - 1;
   const upcomingCount = entries.filter((e) => !e.isCurrent && e.isUpcoming).length;
 
+  const toggleCompleted = (entry: UnifiedSeasonEntry, event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const targetId = entry.catalogId ?? entry.routeId;
+    const existing = lookupFranchiseUserEntry(entry, userEntries);
+    setStatus(targetId, existing?.status === "completed" ? null : "completed");
+  };
+
   return (
     <Card
-      title="Seasons & Franchise"
-      meta={`${entries.length} entries${upcomingCount > 0 ? ` · ${upcomingCount} upcoming` : ""}`}
+      title="Seasons & Watch Order"
+      meta={`${entries.length} entries · ${progress.completedCount}/${progress.totalCount} completed${upcomingCount > 0 ? ` · ${upcomingCount} upcoming` : ""}`}
       badge={
         <IconBadge tone={upcomingSequel ? "accent" : "ink"}>
           <BsCollectionPlayFill size={13} />
         </IconBadge>
       }
+      action={
+        <LightSegmented
+          segments={[
+            { id: "chronological" as const, label: "Chronological" },
+            { id: "release" as const, label: "Release" },
+          ]}
+          value={orderMode}
+          onChange={setOrderMode}
+        />
+      }
     >
+      {/* Franchise completion progress bar */}
+      <div className="mb-4 flex items-center gap-3" data-testid="watch-order-progress">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-[#34c759] transition-all duration-500"
+            style={{ width: `${progress.percent}%` }}
+          />
+        </div>
+        <span className="tnum text-[11px] font-semibold text-[var(--ink-soft)]">
+          {progress.percent}% complete
+        </span>
+      </div>
       {/* Prominent banner when an upcoming sequel / next season is announced */}
       {upcomingSequel && (
         <div className="mb-4 flex flex-col justify-between gap-3.5 rounded-[18px] border border-[var(--accent)]/30 bg-[var(--accent)]/[0.08] p-3.5 sm:flex-row sm:items-center sm:p-4">
@@ -280,7 +322,7 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
                   alt={upcomingSequel.title}
                   loading="lazy"
                   className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                />
+                  decoding="async" />
               ) : null}
             </div>
             <div className="min-w-0">
@@ -338,7 +380,9 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
         className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
         aria-label={`${nonCurrentCount} related seasons and entries`}
       >
-        {entries.map((entry) => {
+        {entries.map((entry, idx) => {
+          const userEntry = lookupFranchiseUserEntry(entry, userEntries);
+          const isDone = userEntry?.status === "completed";
           const badgeClass = entry.isCurrent
             ? "bg-white text-[#0a0b0e]"
             : entry.isUpcoming
@@ -359,6 +403,20 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
 
           const inner = (
             <>
+              <button
+                type="button"
+                aria-label={isDone ? `Unmark ${entry.title} as completed` : `Mark ${entry.title} as completed`}
+                title={isDone ? "Completed — click to uncheck" : "Mark completed in My List"}
+                onClick={(ev) => toggleCompleted(entry, ev)}
+                className={`press flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition ${
+                  isDone
+                    ? "text-[#34c759] hover:bg-[#34c759]/15"
+                    : "text-white/35 hover:bg-white/10 hover:text-white/80"
+                }`}
+              >
+                {isDone ? <BsCheckCircleFill size={16} /> : <BsCircle size={15} />}
+              </button>
+
               <div className="h-[78px] w-[56px] shrink-0 overflow-hidden rounded-[11px] bg-white/[0.05] ring-1 ring-white/[0.08]">
                 {entry.cover ? (
                   <img
@@ -366,17 +424,23 @@ const SeasonsSection: React.FC<SeasonsSectionProps> = ({
                     alt={entry.title}
                     loading="lazy"
                     className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                  />
+                    decoding="async" />
                 ) : null}
               </div>
 
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="tnum text-[10px] font-bold text-white/45">#{idx + 1}</span>
                   <span
                     className={`inline-flex items-center rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.07em] ${badgeClass}`}
                   >
                     {statusTag}
                   </span>
+                  {userEntry?.status && (
+                    <span className="rounded-full bg-[#34c759]/18 px-2 py-0.5 text-[9.5px] font-semibold text-[#34c759]">
+                      {STATUS_META[userEntry.status].label}
+                    </span>
+                  )}
                   {entry.format && (
                     <span className="text-[10.5px] font-medium text-[var(--ink-faint)]">
                       {entry.format}

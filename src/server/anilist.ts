@@ -4,6 +4,8 @@
 //  and franchise season graphs.
 // ─────────────────────────────────────────────────────────────
 
+import { setBoundedMapEntry } from "@/lib/boundedCache";
+import { createBufferedJsonStore } from "@/lib/bufferedStorage";
 import { stripHtml } from "@/utils/text";
 
 const ENDPOINT = "https://graphql.anilist.co";
@@ -127,6 +129,21 @@ export interface AniListSeasonEntry {
   season: AniListSeasonName | null;
   seasonYear: number | null;
   startDate: { year: number | null; month: number | null; day: number | null } | null;
+  nextAiringEpisode: AniListEpisodeSlot | null;
+}
+
+export interface AniListBatchSummary {
+  aniListId: number;
+  malId: number | null;
+  title: string;
+  englishTitle: string | null;
+  romajiTitle: string | null;
+  cover: string | null;
+  format: string | null;
+  status: string;
+  episodes: number | null;
+  score: number | null;
+  genres: string[];
   nextAiringEpisode: AniListEpisodeSlot | null;
 }
 
@@ -605,32 +622,35 @@ function normalizeDossier(m: Record<string, any>): AniListDossier | null {
   };
 }
 
+const MAX_DOSSIER_MEMO = 64;
+const MAX_STORED_DOSSIERS = 48;
 const dossierMemo = new Map<string, { at: number; data: AniListDossier | null }>();
 const dossierInflight = new Map<string, Promise<AniListDossier | null>>();
 
+const dossierStore = createBufferedJsonStore<Record<string, { at: number; data: AniListDossier }>>({
+  key: DOSSIER_STORAGE_KEY,
+  write: (storage, key, all) => {
+    const entries = Object.entries(all)
+      .sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0))
+      .slice(0, MAX_STORED_DOSSIERS);
+    const trimmed = Object.fromEntries(entries);
+    for (const k of Object.keys(all)) {
+      if (!(k in trimmed)) delete all[k];
+    }
+    storage.setItem(key, JSON.stringify(trimmed));
+  },
+});
+
 function readStoredDossiers(): Record<string, { at: number; data: AniListDossier }> {
-  try {
-    const raw = localStorage.getItem(DOSSIER_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+  return dossierStore.read();
 }
 
 function writeStoredDossier(key: string, data: AniListDossier): void {
-  try {
-    const all = readStoredDossiers();
-    all[key] = { at: Date.now(), data };
-    all[`al:${data.aniListId}`] = { at: Date.now(), data };
-    const entries = Object.entries(all)
-      .sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0))
-      .slice(0, 48);
-    localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
-  } catch {
-    /* ignore quota errors */
-  }
+  const all = readStoredDossiers();
+  const now = Date.now();
+  all[key] = { at: now, data };
+  all[`al:${data.aniListId}`] = { at: now, data };
+  dossierStore.markDirty();
 }
 
 export function getAniListDossier(params: {
@@ -653,7 +673,7 @@ export function getAniListDossier(params: {
 
   const stored = readStoredDossiers()[key];
   if (stored?.data && Date.now() - stored.at < DOSSIER_TTL) {
-    dossierMemo.set(key, stored);
+    setBoundedMapEntry(dossierMemo, key, stored, MAX_DOSSIER_MEMO);
     return Promise.resolve(stored.data);
   }
 
@@ -665,7 +685,7 @@ export function getAniListDossier(params: {
 
   const fetchOnce = async (): Promise<{ status: number; dossier: AniListDossier | null }> => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 9000);
+    const timer = setTimeout(() => controller.abort(), 9000);
     try {
       const res = await fetch(ENDPOINT, {
         method: "POST",
@@ -682,27 +702,28 @@ export function getAniListDossier(params: {
     } catch {
       return { status: 0, dossier: null };
     } finally {
-      window.clearTimeout(timer);
+      clearTimeout(timer);
     }
   };
 
   const req = (async () => {
     let attempt = await fetchOnce();
     if (!attempt.dossier && (attempt.status === 429 || attempt.status >= 500 || attempt.status === 0)) {
-      await new Promise((r) => window.setTimeout(r, 1100));
+      await new Promise((r) => setTimeout(r, 1100));
       attempt = await fetchOnce();
     }
     const { dossier, status } = attempt;
     if (dossier) {
-      dossierMemo.set(key, { at: Date.now(), data: dossier });
-      dossierMemo.set(`al:${dossier.aniListId}`, { at: Date.now(), data: dossier });
+      const now = Date.now();
+      setBoundedMapEntry(dossierMemo, key, { at: now, data: dossier }, MAX_DOSSIER_MEMO);
+      setBoundedMapEntry(dossierMemo, `al:${dossier.aniListId}`, { at: now, data: dossier }, MAX_DOSSIER_MEMO);
       writeStoredDossier(key, dossier);
       return dossier;
     }
     if (stored?.data) return stored.data;
     // Only negative-cache genuine 404/200-empty responses, never transient 429/5xx errors
     if (status === 200 || status === 404) {
-      dossierMemo.set(key, { at: Date.now(), data: null });
+      setBoundedMapEntry(dossierMemo, key, { at: Date.now(), data: null }, MAX_DOSSIER_MEMO);
     }
     return null;
   })().finally(() => {
@@ -745,7 +766,31 @@ const SEASON_PAGE_QUERY = `
 `;
 
 interface SeasonPage { hasNextPage: boolean; items: AniListSeasonEntry[]; fromCache: boolean }
+interface StoredSeasonEntry {
+  at?: number;
+  hasNextPage?: boolean;
+  items?: AniListSeasonEntry[];
+  total?: number;
+  fromCache?: boolean;
+}
+const MAX_SEASON_PAGE_MEMO = 32;
+const MAX_STORED_SEASON_PAGES = 16;
 const seasonPageMemo = new Map<string, SeasonPage & { at: number }>();
+const seasonPageInflight = new Map<string, Promise<SeasonPage>>();
+
+const seasonStore = createBufferedJsonStore<Record<string, StoredSeasonEntry>>({
+  key: SEASON_STORAGE_KEY,
+  write: (storage, key, all) => {
+    const entries = Object.entries(all)
+      .sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0))
+      .slice(0, MAX_STORED_SEASON_PAGES);
+    const trimmed = Object.fromEntries(entries);
+    for (const k of Object.keys(all)) {
+      if (!(k in trimmed)) delete all[k];
+    }
+    storage.setItem(key, JSON.stringify(trimmed));
+  },
+});
 
 export function getAniListSeasonPage(params: {
   season: AniListSeasonName;
@@ -762,23 +807,23 @@ export function getAniListSeasonPage(params: {
     return Promise.resolve(mem);
   }
 
+  const pending = seasonPageInflight.get(key);
+  if (pending) return pending;
+
   let storedFallback: SeasonPage | null = null;
-  try {
-    const raw = localStorage.getItem(SEASON_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    const entry = parsed?.[key];
-    if (Array.isArray(entry?.items)) storedFallback = {
-      items: entry.items, fromCache: true,
-      hasNextPage: entry.hasNextPage ?? (entry.total > page * perPage || entry.items.length === perPage),
+  const entry = seasonStore.read()[key];
+  if (Array.isArray(entry?.items)) {
+    storedFallback = {
+      items: entry.items,
+      fromCache: true,
+      hasNextPage: entry.hasNextPage ?? ((entry.total ?? 0) > page * perPage || entry.items.length === perPage),
     };
-  } catch {
-    /* ignore */
   }
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 9000);
+  const timer = setTimeout(() => controller.abort(), 9000);
 
-  return fetch(ENDPOINT, {
+  const req = fetch(ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
@@ -837,22 +882,414 @@ export function getAniListSeasonPage(params: {
           };
         });
       const result = { at: Date.now(), hasNextPage, items, fromCache: false };
-      seasonPageMemo.set(key, result);
-      try {
-        const raw = localStorage.getItem(SEASON_STORAGE_KEY);
-        const all = raw ? JSON.parse(raw) : {};
-        all[key] = result;
-        const trimmed = Object.fromEntries(
-          Object.entries(all)
-            .sort((a: any, b: any) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0))
-            .slice(0, 16)
-        );
-        localStorage.setItem(SEASON_STORAGE_KEY, JSON.stringify(trimmed));
-      } catch {
-        /* ignore */
-      }
+      setBoundedMapEntry(seasonPageMemo, key, result, MAX_SEASON_PAGE_MEMO);
+      const all = seasonStore.read();
+      all[key] = result;
+      seasonStore.markDirty();
       return result;
     })
     .catch((err) => { if (storedFallback) return storedFallback; throw err; })
-    .finally(() => window.clearTimeout(timer));
+    .finally(() => {
+      clearTimeout(timer);
+      seasonPageInflight.delete(key);
+    });
+
+  seasonPageInflight.set(key, req);
+  return req;
+}
+
+const BATCH_SUMMARIES_QUERY = `
+  query BatchAnimeSummaries($ids: [Int!]!, $perPage: Int!) {
+    Page(page: 1, perPage: $perPage) {
+      media(id_in: $ids, type: ANIME) {
+        id
+        idMal
+        format
+        status(version: 2)
+        episodes
+        averageScore
+        genres
+        title { romaji english native }
+        coverImage { extraLarge large }
+        nextAiringEpisode { episode airingAt }
+      }
+    }
+  }
+`;
+
+function normalizeBatchSummary(m: Record<string, any>): AniListBatchSummary | null {
+  const aniListId = positiveInt(m.id);
+  if (!aniListId) return null;
+
+  const englishTitle =
+    typeof m.title?.english === "string" && m.title.english.trim()
+      ? m.title.english.trim()
+      : null;
+  const romajiTitle =
+    typeof m.title?.romaji === "string" && m.title.romaji.trim()
+      ? m.title.romaji.trim()
+      : null;
+  const nativeTitle =
+    typeof m.title?.native === "string" && m.title.native.trim()
+      ? m.title.native.trim()
+      : null;
+  const title = englishTitle ?? romajiTitle ?? nativeTitle ?? `Anime #${aniListId}`;
+
+  const nextAiringEpisode =
+    m.nextAiringEpisode &&
+    typeof m.nextAiringEpisode.episode === "number" &&
+    typeof m.nextAiringEpisode.airingAt === "number"
+      ? {
+          episode: Number(m.nextAiringEpisode.episode),
+          airingAt: Number(m.nextAiringEpisode.airingAt),
+        }
+      : null;
+
+  return {
+    aniListId,
+    malId: positiveInt(m.idMal),
+    title,
+    englishTitle,
+    romajiTitle,
+    cover: m.coverImage?.extraLarge ?? m.coverImage?.large ?? null,
+    format: formatAniFormat(m.format),
+    status: formatAniStatus(m.status),
+    episodes: typeof m.episodes === "number" ? m.episodes : null,
+    score: typeof m.averageScore === "number" ? m.averageScore / 10 : null,
+    genres: Array.isArray(m.genres)
+      ? m.genres.filter((g: unknown): g is string => typeof g === "string")
+      : [],
+    nextAiringEpisode,
+  };
+}
+
+/**
+ * Fetch lightweight AniList anime summaries for a batch of AniList IDs in a
+ * single `Page { media(id_in: $ids, type: ANIME) }` GraphQL request.
+ */
+export async function getAniListSummaries(
+  ids: number[]
+): Promise<Map<number, AniListBatchSummary>> {
+  const uniqueIds: number[] = [];
+  const seen = new Set<number>();
+  for (const raw of ids) {
+    const valid = positiveInt(raw);
+    if (!valid || seen.has(valid)) continue;
+    seen.add(valid);
+    uniqueIds.push(valid);
+  }
+  const map = new Map<number, AniListBatchSummary>();
+  if (uniqueIds.length === 0) return map;
+
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), 9000);
+  try {
+    const res = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        query: BATCH_SUMMARIES_QUERY,
+        variables: { ids: uniqueIds, perPage: Math.min(50, uniqueIds.length) },
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as {
+      data?: { Page?: { media?: Record<string, any>[] | null } | null };
+      errors?: { message: string }[];
+    };
+    if (json.errors?.length) throw new Error(json.errors[0].message);
+    const list = json.data?.Page?.media;
+    if (!Array.isArray(list)) throw new Error("Empty AniList batch response");
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const summary = normalizeBatchSummary(raw);
+      if (summary) map.set(summary.aniListId, summary);
+    }
+    return map;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+export type AniListMediaListStatus =
+  | "CURRENT"
+  | "PLANNING"
+  | "COMPLETED"
+  | "DROPPED"
+  | "PAUSED"
+  | "REPEATING";
+
+export interface AniListPublicListEntry {
+  aniListId: number;
+  malId: number | null;
+  title: string;
+  cover: string | null;
+  episodes: number | null;
+  status: AniListMediaListStatus;
+  progress: number;
+  score: number;
+  repeat: number;
+  updatedAt: number;
+}
+
+export interface AniListViewerProfile {
+  id: number;
+  name: string;
+  avatar: string | null;
+}
+
+const PUBLIC_LIST_QUERY = `
+  query($userName: String!) {
+    MediaListCollection(userName: $userName, type: ANIME) {
+      lists {
+        name
+        entries {
+          status
+          progress
+          score(format: POINT_10)
+          repeat
+          updatedAt
+          media {
+            id
+            idMal
+            episodes
+            title { english romaji native }
+            coverImage { large medium }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const VIEWER_QUERY = `
+  query {
+    Viewer {
+      id
+      name
+      avatar { medium large }
+    }
+  }
+`;
+
+const SAVE_MEDIA_LIST_MUTATION = `
+  mutation(
+    $mediaId: Int!
+    $status: MediaListStatus
+    $progress: Int
+    $scoreRaw: Int
+    $repeat: Int
+  ) {
+    SaveMediaListEntry(
+      mediaId: $mediaId
+      status: $status
+      progress: $progress
+      scoreRaw: $scoreRaw
+      repeat: $repeat
+    ) {
+      id
+      mediaId
+      status
+      progress
+      score(format: POINT_10)
+      repeat
+      updatedAt
+    }
+  }
+`;
+
+/**
+ * Fetch a user's public AniList anime list (zero-OAuth) or authenticated list
+ * when `accessToken` is supplied.
+ */
+export async function fetchAniListPublicList(
+  userName: string,
+  options: { accessToken?: string; fetchImpl?: typeof fetch } = {}
+): Promise<AniListPublicListEntry[]> {
+  const cleanUser = userName.trim();
+  if (!cleanUser) {
+    throw new Error("Please enter an AniList username.");
+  }
+  const fetchFn = options.fetchImpl ?? fetch;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (options.accessToken) {
+    headers.Authorization = `Bearer ${options.accessToken}`;
+  }
+
+  const res = await fetchFn(ENDPOINT, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      query: PUBLIC_LIST_QUERY,
+      variables: { userName: cleanUser },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`AniList returned HTTP ${res.status}.`);
+  }
+  const json = (await res.json()) as {
+    data?: {
+      MediaListCollection?: {
+        lists?: Array<{
+          entries?: Array<{
+            status?: string;
+            progress?: number;
+            score?: number;
+            repeat?: number;
+            updatedAt?: number;
+            media?: {
+              id?: number;
+              idMal?: number | null;
+              episodes?: number | null;
+              title?: { english?: string | null; romaji?: string | null; native?: string | null };
+              coverImage?: { large?: string | null; medium?: string | null };
+            };
+          }>;
+        }>;
+      } | null;
+    };
+    errors?: { message: string }[];
+  };
+  if (json.errors?.length) {
+    throw new Error(json.errors[0].message || "AniList returned an error.");
+  }
+  const lists = json.data?.MediaListCollection?.lists;
+  if (!Array.isArray(lists)) {
+    throw new Error(`No public AniList library found for "${cleanUser}".`);
+  }
+
+  const deduped = new Map<number, AniListPublicListEntry>();
+  for (const list of lists) {
+    for (const raw of list.entries ?? []) {
+      const mediaId = positiveInt(raw.media?.id);
+      if (!mediaId) continue;
+      const title =
+        raw.media?.title?.english?.trim() ||
+        raw.media?.title?.romaji?.trim() ||
+        raw.media?.title?.native?.trim() ||
+        `Anime #${mediaId}`;
+      const status = (raw.status ?? "PLANNING") as AniListMediaListStatus;
+      const entry: AniListPublicListEntry = {
+        aniListId: mediaId,
+        malId: positiveInt(raw.media?.idMal),
+        title,
+        cover: raw.media?.coverImage?.large ?? raw.media?.coverImage?.medium ?? null,
+        episodes: typeof raw.media?.episodes === "number" ? raw.media.episodes : null,
+        status,
+        progress: typeof raw.progress === "number" && Number.isFinite(raw.progress) ? Math.max(0, Math.floor(raw.progress)) : 0,
+        score: typeof raw.score === "number" && Number.isFinite(raw.score) ? raw.score : 0,
+        repeat: typeof raw.repeat === "number" && Number.isFinite(raw.repeat) ? Math.max(0, Math.floor(raw.repeat)) : 0,
+        updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt * 1000 : Date.now(),
+      };
+      const prev = deduped.get(mediaId);
+      if (!prev || entry.updatedAt >= prev.updatedAt) {
+        deduped.set(mediaId, entry);
+      }
+    }
+  }
+  return Array.from(deduped.values());
+}
+
+/** Fetch the authenticated AniList viewer profile using an OAuth Bearer token. */
+export async function fetchAniListViewer(
+  accessToken: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<AniListViewerProfile> {
+  const res = await fetchImpl(ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ query: VIEWER_QUERY }),
+  });
+  if (!res.ok) {
+    throw new Error(`AniList Viewer lookup failed (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    data?: {
+      Viewer?: {
+        id?: number;
+        name?: string;
+        avatar?: { large?: string | null; medium?: string | null };
+      } | null;
+    };
+    errors?: { message: string }[];
+  };
+  if (json.errors?.length) {
+    throw new Error(json.errors[0].message);
+  }
+  const viewer = json.data?.Viewer;
+  if (!viewer?.id || !viewer.name) {
+    throw new Error("Could not read AniList account profile.");
+  }
+  return {
+    id: viewer.id,
+    name: viewer.name,
+    avatar: viewer.avatar?.large ?? viewer.avatar?.medium ?? null,
+  };
+}
+
+/** Push a two-way list entry update (status, progress, rating, rewatches) to AniList. */
+export async function saveAniListMediaListEntry(
+  accessToken: string,
+  input: {
+    mediaId: number;
+    status?: AniListMediaListStatus;
+    progress?: number;
+    rating?: number | null; // 1..10
+    repeat?: number;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<{ mediaId: number; status: AniListMediaListStatus; progress: number; repeat: number }> {
+  const scoreRaw =
+    typeof input.rating === "number" && Number.isFinite(input.rating) && input.rating > 0
+      ? Math.min(100, Math.max(0, Math.round(input.rating * 10)))
+      : undefined;
+
+  const res = await fetchImpl(ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      query: SAVE_MEDIA_LIST_MUTATION,
+      variables: {
+        mediaId: Math.floor(input.mediaId),
+        status: input.status,
+        progress: typeof input.progress === "number" ? Math.max(0, Math.floor(input.progress)) : undefined,
+        scoreRaw,
+        repeat: typeof input.repeat === "number" ? Math.max(0, Math.floor(input.repeat)) : undefined,
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`AniList sync failed (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as {
+    data?: {
+      SaveMediaListEntry?: {
+        mediaId: number;
+        status: AniListMediaListStatus;
+        progress: number;
+        repeat: number;
+      };
+    };
+    errors?: { message: string }[];
+  };
+  if (json.errors?.length) {
+    throw new Error(json.errors[0].message);
+  }
+  const saved = json.data?.SaveMediaListEntry;
+  if (!saved) {
+    throw new Error("AniList did not confirm the saved list entry.");
+  }
+  return saved;
 }

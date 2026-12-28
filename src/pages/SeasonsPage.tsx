@@ -11,6 +11,7 @@ import AnimeCard from "@/components/AnimeCard";
 import PageShell from "@/components/PageShell";
 import { BlackPill, Card, PosterSkeleton, Segmented } from "@/components/ui";
 import { getAniListSeasonPage, type AniListSeasonName } from "@/server/anilist";
+import { createAbortController } from "@/lib/browserCompat";
 import { searchShows, type ShowSummary } from "@/server/allanime";
 import { formatRelativeAiring } from "@/server/schedule";
 
@@ -104,13 +105,14 @@ export default function SeasonsPage() {
 
   useEffect(() => {
     let alive = true;
+    const controller = createAbortController();
     setLoading(true);
 
     const aniSeason = season.toUpperCase() as AniListSeasonName;
 
     setNotice("");
     Promise.all([
-      searchShows({ season, year, sortBy: "Popular", page, limit: LIMIT }).catch(() => null),
+      searchShows({ season, year, sortBy: "Popular", page, limit: LIMIT }, { signal: controller.signal }).catch(() => null),
       getAniListSeasonPage({ season: aniSeason, year, page, perPage: LIMIT }).catch(() => null),
     ])
       .then(([catalog, aniList]) => {
@@ -207,6 +209,7 @@ export default function SeasonsPage() {
 
     return () => {
       alive = false;
+      controller.abort();
     };
   }, [season, year, page, isFutureSelection, retry]);
 
@@ -352,7 +355,7 @@ export default function SeasonsPage() {
         </Card>
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {shows.map((s) => {
+          {shows.map((s, idx) => {
             const isUpcoming = /upcoming|not yet/i.test(s.status ?? "");
             const nextAt =
               s.nextAiringEpisode && s.nextAiringEpisode > nowSec
@@ -360,7 +363,7 @@ export default function SeasonsPage() {
                 : isUpcoming
                   ? "Upcoming"
                   : undefined;
-            return <AnimeCard key={s._id} show={s} tag={nextAt} />;
+            return <AnimeCard key={s._id} show={s} tag={nextAt} priority={idx < 4} />;
           })}
         </div>
       )}

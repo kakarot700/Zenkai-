@@ -24,7 +24,7 @@ interface Options {
   reachable?: (url: URL) => boolean;
   markers?: () => Promise<object>;
   storage?: Record<string, unknown>;
-  response?: (url: URL) => Parameters<Route["fulfill"]>[0] | undefined;
+  response?: (url: URL) => Parameters<Route["fulfill"]>[0] | undefined | Promise<Parameters<Route["fulfill"]>[0] | undefined>;
 }
 export const test = base.extend<{ app: (hash: string, options?: Options) => Promise<void> }>({
   app: async ({ page }, use) => {
@@ -42,12 +42,25 @@ export const test = base.extend<{ app: (hash: string, options?: Options) => Prom
         const req = route.request();
         const url = new URL(req.url());
         if (url.origin === "https://otaku.test" && url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
-        if (url.origin === "https://otaku.test" && /^\/assets\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
+        if (url.origin === "https://otaku.test" && /^\/assets\/[\w.-]+\.(js|css|wasm|woff2)$/.test(url.pathname)) {
           const path = `dist${url.pathname}`;
-          if (existsSync(path)) return route.fulfill({ path });
+          if (existsSync(path)) {
+            const contentType = url.pathname.endsWith(".wasm")
+              ? "application/wasm"
+              : url.pathname.endsWith(".woff2")
+                ? "font/woff2"
+                : undefined;
+            return route.fulfill(contentType ? { path, contentType } : { path });
+          }
+        }
+        if (url.origin === "https://otaku.test" && /^\/weights\/[\w.-]+\.z4kw\.bin$/.test(url.pathname)) {
+          const path = `dist${url.pathname}`;
+          if (existsSync(path)) {
+            return route.fulfill({ path, contentType: "application/octet-stream" });
+          }
         }
         if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type" } });
-        const override = opts.response?.(url);
+        const override = await opts.response?.(url);
         if (override) return route.fulfill(override);
         if (req.method() === "POST" && ["api.allanime.day", "graphql.anilist.co"].includes(url.hostname)) {
           const { query, variables = {} } = req.postDataJSON();
@@ -91,9 +104,13 @@ export const test = base.extend<{ app: (hash: string, options?: Options) => Prom
                 "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360\n360.m3u8\n" });
           }
           if (url.pathname.endsWith("/720.m3u8") || url.pathname.endsWith("/360.m3u8")) {
-            // Two 6 s segments: long enough for a clip, short enough to assert.
+            // Two 6 s fMP4 segments: long enough for a clip, short enough to assert,
+            // and valid for MP4-only assembly.
             return route.fulfill({ contentType: "application/vnd.apple.mpegurl", headers: cors,
-              body: "#EXTM3U\n#EXTINF:6,\ns1.ts\n#EXTINF:6,\ns2.ts\n" });
+              body: '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\ns1.m4s\n#EXTINF:6,\ns2.m4s\n#EXT-X-ENDLIST\n' });
+          }
+          if (url.pathname.endsWith(".mp4") || url.pathname.endsWith(".m4s")) {
+            return route.fulfill({ status: 200, headers: { ...cors, "content-type": "video/mp4" }, body: Buffer.from([0, 0, 0, 8, 102, 114, 101, 101]) });
           }
           if (url.pathname.endsWith(".ts")) {
             return route.fulfill({ status: 200, headers: { ...cors, "content-type": "video/mp2t" }, body: Buffer.from([0x47, 1, 2, 3]) });

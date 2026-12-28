@@ -16,6 +16,7 @@ import {
 } from "react-icons/bs";
 import Img from "@/components/Img";
 import PageShell from "@/components/PageShell";
+import RelativeAiringLabel from "@/components/RelativeAiringLabel";
 import RemindButton from "@/components/RemindButton";
 import {
   BlackPill,
@@ -25,15 +26,14 @@ import {
   Panel,
   Segmented,
 } from "@/components/ui";
-import useNotifications, { sameAnime } from "@/lib/notifications";
+import { AnimeIndex } from "@/lib/animeIdentity";
+import useNotifications from "@/lib/notifications";
 import useUserList, { STATUS_META, getEntry, listIds, type ListStatus } from "@/lib/userlist";
-import { getShow } from "@/server/allanime";
-import { mapInBatches } from "@/lib/batches";
+import { getShowSummaries } from "@/server/allanime";
 import { getWatchProgress } from "@/server/stream";
 import {
   buildScheduleDays,
   formatBroadcastTime,
-  formatRelativeAiring,
   formatReleaseWindow,
   getLocalTimezoneLabel,
   getUpcomingAnime,
@@ -41,11 +41,13 @@ import {
   getWeeklySchedule,
   localDateKey,
   resolveAnimeId,
+  type AiringRelativeState,
   type ScheduleDay,
   type ScheduleItem,
   type UpcomingAnime,
   type UpcomingFormatFilter,
 } from "@/server/schedule";
+import { useBoundaryNowSec } from "@/hooks/useBoundaryNowSec";
 
 type ScheduleTab = "simulcast" | "upcoming";
 type SimulcastScope = "all" | "following";
@@ -90,7 +92,13 @@ export default function SchedulePage() {
   const [scheduleError, setScheduleError] = useState(false);
   const [fromCache, setFromCache] = useState(false);
 
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  // +120s matches `nextAiringGlobal`/`nextToday` cutoffs; +24m intentionally matches
+  // `todayUpcoming`/`todayAiredEarlier` (full episode broadcast window) rather than Home's 15m cutoff.
+  const scheduleBoundaries = useMemo(
+    () => scheduleItems.flatMap((slot) => [slot.airingAt + 120, slot.airingAt + 24 * 60]),
+    [scheduleItems]
+  );
+  const nowSec = useBoundaryNowSec(scheduleBoundaries);
   const dayStart = new Date(nowSec * 1000).setHours(0, 0, 0, 0);
   const seasonTabs = useMemo(() => getUpcomingSeasonTabs(new Date(dayStart)), [dayStart]);
   const [seasonTabId, setSeasonTabId] = useState<string>("ALL");
@@ -108,11 +116,6 @@ export default function SchedulePage() {
 
   const days = useMemo(() => buildScheduleDays(new Date(dayStart)), [dayStart]);
   const tzLabel = useMemo(() => getLocalTimezoneLabel(), []);
-
-  useEffect(() => {
-    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30_000);
-    return () => window.clearInterval(t);
-  }, []);
 
   const [weeklyRetry, retryWeekly] = useState(0);
   const [upcomingRetry, retryUpcoming] = useState(0);
@@ -219,28 +222,39 @@ export default function SchedulePage() {
       setHydratedTracked([]);
       return;
     }
-    mapInBatches(activeIds, (id) =>
-        getShow(id)
-          .then((s) =>
-            s
-              ? {
-                  catalogId: s._id,
-                  aniListId: s.aniListId,
-                  malId: s.malId,
-                  title: s.englishName || s.name,
-                }
-              : null
-          )
-          .catch(() => null),
-      () => !alive
-    ).then((list) => {
+    void getShowSummaries(activeIds, {
+      cancelled: () => !alive,
+    }).then((resolved) => {
       if (!alive) return;
-      setHydratedTracked(list.filter((x): x is NonNullable<typeof x> => Boolean(x)));
+      const list: {
+        catalogId: string;
+        aniListId: number | null;
+        malId: number | null;
+        title: string;
+      }[] = [];
+      for (const id of activeIds) {
+        const s = resolved.get(id);
+        if (!s) continue;
+        list.push({
+          catalogId: s._id,
+          aniListId: s.aniListId,
+          malId: s.malId,
+          title: s.englishName || s.name,
+        });
+      }
+      setHydratedTracked(list);
     });
     return () => {
       alive = false;
     };
   }, [trackedIdsList, entries]);
+
+  const remindersIndex = useMemo(() => new AnimeIndex(remindersList), [remindersList]);
+  const hydratedTrackedIndex = useMemo(() => new AnimeIndex(hydratedTracked), [hydratedTracked]);
+  const cwIndex = useMemo(
+    () => new AnimeIndex(cwList, (cw) => ({ catalogId: cw.id, malId: cw.malId, title: cw.title })),
+    [cwList]
+  );
 
   const resolveListStatus = useCallback(
     (slot: {
@@ -255,11 +269,11 @@ export default function SchedulePage() {
       if (slot.aniListId && trackedCatalogIds.has(`al-${slot.aniListId}`)) {
         return getEntry(entries, `al-${slot.aniListId}`)?.status ?? null;
       }
-      const matched = hydratedTracked.find((h) => sameAnime(h, slot));
+      const matched = hydratedTrackedIndex.findFirst(slot);
       if (matched) return getEntry(entries, matched.catalogId)?.status ?? null;
       return null;
     },
-    [trackedCatalogIds, entries, hydratedTracked]
+    [trackedCatalogIds, entries, hydratedTrackedIndex]
   );
 
   const isFollowingSlot = useCallback(
@@ -269,15 +283,13 @@ export default function SchedulePage() {
       malId: number | null;
       title: string;
     }) => {
-      if (remindersList.some((r) => sameAnime(r, slot))) return true;
+      if (remindersIndex.findFirst(slot)) return true;
       const st = resolveListStatus(slot);
       if (st && st !== "dropped") return true;
-      if (cwList.some((cw) => sameAnime({ catalogId: cw.id, malId: cw.malId, title: cw.title }, slot))) {
-        return true;
-      }
+      if (cwIndex.findFirst(slot)) return true;
       return false;
     },
-    [remindersList, resolveListStatus, cwList]
+    [remindersIndex, resolveListStatus, cwIndex]
   );
 
   /* Restrict items to the 7 visible local calendar days */
@@ -328,6 +340,18 @@ export default function SchedulePage() {
   );
 
   const selectedDay: ScheduleDay = days[dayIndex] ?? days[0];
+
+  const dayCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const day of days) {
+      const slots = byDayKey.get(day.key) ?? [];
+      counts.set(
+        day.key,
+        scope === "following" ? slots.filter((slot) => isFollowingSlot(slot)).length : slots.length
+      );
+    }
+    return counts;
+  }, [days, byDayKey, scope, isFollowingSlot]);
 
   const activeDaySlots = useMemo(() => {
     const list = byDayKey.get(selectedDay.key) ?? [];
@@ -453,9 +477,11 @@ export default function SchedulePage() {
           icon={<BsClock size={13} />}
           label="Up next"
           value={
-            nextAiringGlobal
-              ? formatRelativeAiring(nextAiringGlobal.airingAt, nowSec).text
-              : "—"
+            nextAiringGlobal ? (
+              <RelativeAiringLabel airingAt={nextAiringGlobal.airingAt} />
+            ) : (
+              "—"
+            )
           }
           meta={
             nextAiringGlobal
@@ -522,9 +548,7 @@ export default function SchedulePage() {
               className="no-scrollbar flex gap-2 overflow-x-auto pb-1"
             >
               {days.map((day, idx) => {
-                const dayCount = (byDayKey.get(day.key) ?? []).filter((slot) =>
-                  scope === "following" ? isFollowingSlot(slot) : true
-                ).length;
+                const dayCount = dayCounts.get(day.key) ?? 0;
                 const selected = idx === dayIndex && !normalizedQuery;
                 return (
                   <button
@@ -667,7 +691,6 @@ export default function SchedulePage() {
                           <ScheduleSlotRow
                             key={slot.key}
                             slot={slot}
-                            nowSec={nowSec}
                             highlightNext={nextAiringGlobal?.key === slot.key}
                             busy={resolvingKey === slot.key}
                             listStatus={resolveListStatus(slot)}
@@ -722,7 +745,6 @@ export default function SchedulePage() {
                         <ScheduleSlotRow
                           key={slot.key}
                           slot={slot}
-                          nowSec={nowSec}
                           highlightNext={nextAiringGlobal?.key === slot.key}
                           busy={resolvingKey === slot.key}
                           listStatus={resolveListStatus(slot)}
@@ -765,7 +787,6 @@ export default function SchedulePage() {
                           <ScheduleSlotRow
                             key={slot.key}
                             slot={slot}
-                            nowSec={nowSec}
                             highlightNext={false}
                             busy={resolvingKey === slot.key}
                             listStatus={resolveListStatus(slot)}
@@ -873,7 +894,6 @@ export default function SchedulePage() {
                 <UpcomingAnimeCard
                   key={item.key}
                   item={item}
-                  nowSec={nowSec}
                   busy={resolvingKey === item.key}
                   onOpen={() => void openItem(item)}
                 />
@@ -888,25 +908,24 @@ export default function SchedulePage() {
 
 /* ── Simulcast row component ───────────────────────────────── */
 
+function getStateChipClass(state: AiringRelativeState): string {
+  return state === "live"
+    ? "bg-[var(--success)]/20 text-[#9af0c0] border border-[var(--success)]/35"
+    : state === "soon"
+      ? "bg-amber-400/20 text-amber-200 border border-amber-300/30"
+      : state === "aired"
+        ? "bg-white/[0.06] text-[var(--ink-faint)] border border-white/[0.08]"
+        : "bg-white/[0.09] text-[var(--ink)] border border-white/[0.14]";
+}
+
 const ScheduleSlotRow: React.FC<{
   slot: ScheduleItem;
-  nowSec: number;
   highlightNext: boolean;
   busy: boolean;
   listStatus: keyof typeof STATUS_META | null;
   onOpen: () => void;
-}> = ({ slot, nowSec, highlightNext, busy, listStatus, onOpen }) => {
-  const rel = formatRelativeAiring(slot.airingAt, nowSec);
+}> = ({ slot, highlightNext, busy, listStatus, onOpen }) => {
   const timeStr = formatBroadcastTime(slot.airingAt);
-
-  const stateChipClass =
-    rel.state === "live"
-      ? "bg-[var(--success)]/20 text-[#9af0c0] border border-[var(--success)]/35"
-      : rel.state === "soon"
-        ? "bg-amber-400/20 text-amber-200 border border-amber-300/30"
-        : rel.state === "aired"
-          ? "bg-white/[0.06] text-[var(--ink-faint)] border border-white/[0.08]"
-          : "bg-white/[0.09] text-[var(--ink)] border border-white/[0.14]";
 
   return (
     <article
@@ -922,12 +941,18 @@ const ScheduleSlotRow: React.FC<{
           <span className="tnum text-[14px] font-semibold tracking-[-0.015em] text-[var(--ink)]">
             {timeStr}
           </span>
-          <span className={`tnum inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${stateChipClass}`}>
-            {rel.state === "live" && (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--success)]" />
+          <RelativeAiringLabel airingAt={slot.airingAt}>
+            {(rel) => (
+              <span
+                className={`tnum inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${getStateChipClass(rel.state)}`}
+              >
+                {rel.state === "live" && (
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--success)]" />
+                )}
+                {rel.text}
+              </span>
             )}
-            {rel.text}
-          </span>
+          </RelativeAiringLabel>
         </div>
         <span className="tnum chip-dark">
           Ep {slot.episode}
@@ -942,14 +967,18 @@ const ScheduleSlotRow: React.FC<{
           <span className="tnum text-[15px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
             {timeStr}
           </span>
-          <span
-            className={`tnum mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${stateChipClass}`}
-          >
-            {rel.state === "live" && (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--success)]" />
+          <RelativeAiringLabel airingAt={slot.airingAt}>
+            {(rel) => (
+              <span
+                className={`tnum mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${getStateChipClass(rel.state)}`}
+              >
+                {rel.state === "live" && (
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--success)]" />
+                )}
+                {rel.text}
+              </span>
             )}
-            {rel.text}
-          </span>
+          </RelativeAiringLabel>
         </div>
 
         {/* Clickable poster + info */}
@@ -1039,7 +1068,11 @@ const ScheduleSlotRow: React.FC<{
             aria-label={`Open ${slot.title}`}
             className="press hidden h-10 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-semibold text-[var(--ink)] transition hover:bg-white/[0.15] sm:inline-flex"
           >
-            <span>{rel.state === "aired" || rel.state === "live" ? "Watch" : "Series"}</span>
+            <span>
+              <RelativeAiringLabel airingAt={slot.airingAt}>
+                {(rel) => (rel.state === "aired" || rel.state === "live" ? "Watch" : "Series")}
+              </RelativeAiringLabel>
+            </span>
             <BsArrowRight size={11} />
           </button>
         </div>
@@ -1052,15 +1085,10 @@ const ScheduleSlotRow: React.FC<{
 
 const UpcomingAnimeCard: React.FC<{
   item: UpcomingAnime;
-  nowSec: number;
   busy: boolean;
   onOpen: () => void;
-}> = ({ item, nowSec, busy, onOpen }) => {
+}> = ({ item, busy, onOpen }) => {
   const windowLabel = formatReleaseWindow(item);
-  const rel =
-    item.airingAt && item.airingAt > nowSec
-      ? formatRelativeAiring(item.airingAt, nowSec)
-      : null;
 
   return (
     <article className="card-light flex gap-3 rounded-[24px] p-3 transition hover:ring-1 hover:ring-white/20 sm:gap-3.5 sm:p-4">
@@ -1091,10 +1119,14 @@ const UpcomingAnimeCard: React.FC<{
             <BsCalendarEvent size={9} />
             {windowLabel}
           </span>
-          {rel && (
-            <span className="tnum rounded-full bg-white/[0.07] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-soft)]">
-              {rel.text}
-            </span>
+          {item.airingAt && (
+            <RelativeAiringLabel airingAt={item.airingAt} hideWhenPast>
+              {(rel) => (
+                <span className="tnum rounded-full bg-white/[0.07] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-soft)]">
+                  {rel.text}
+                </span>
+              )}
+            </RelativeAiringLabel>
           )}
         </div>
 

@@ -1,26 +1,29 @@
 // ─────────────────────────────────────────────────────────────
-//  System health monitor — probes the catalog API and every
-//  streaming server on boot so the UI can show real status.
+//  System health monitor — checks the catalog API and reflects
+//  live runtime EWMA playback telemetry for streaming engines.
 //
-//  Two rules, learned the hard way:
-//
-//  · a probe is a real request to somebody else's host. Nineteen of them on
-//    every page load is a lot of third-party traffic from a phone, and most
-//    of those hosts are never used in that session. The probe therefore
-//    waits until it is worth doing (first visit, or a stale result) and runs
-//    a handful of hosts at a time rather than all at once;
-//  · a latency measured for one show is not a promise about this episode.
-//    The result is a *hint* the source picker treats as one — see
-//    `rankServers` — never a verdict.
+//  Synthetic `no-cors` pings against 19 third-party streaming hosts are
+//  retired: opaque responses hide 4xx/5xx/challenge pages and trigger
+//  rate limits. Streaming server health now comes exclusively from real
+//  playback & manifest-verification outcomes recorded in `autoServer.ts`.
 // ─────────────────────────────────────────────────────────────
 import { create } from "zustand";
 import { pingCatalog } from "./allanime";
-import { STREAM_SERVERS, pingServer } from "./stream";
+import { STREAM_SERVERS } from "./stream";
+import {
+  ENGINE_TELEMETRY_STALE_MS,
+  isEngineCoolingDown,
+  readEngineTelemetry,
+  subscribeEngineTelemetry,
+  type EngineTelemetryMap,
+} from "@/lib/autoServer";
 
 export interface ServerPing {
   id: string;
   label: string;
   ok: boolean;
+  measured?: boolean;
+  latency?: number | null;
 }
 
 export type HealthStatus = "checking" | "online" | "degraded" | "offline";
@@ -31,76 +34,93 @@ interface ApiHealthState {
   servers: ServerPing[];
   checkedAt: number | null;
   runChecks: (options?: { force?: boolean }) => Promise<void>;
+  syncTelemetry: () => void;
 }
 
-/** How long a result is good for before the next visit re-runs it. */
+/** How long a catalog check result is good for before re-checking. */
 export const HEALTH_TTL_MS = 10 * 60 * 1000;
-
-/** Hosts probed at the same time, so a phone is not asked for nineteen sockets. */
-export const HEALTH_CONCURRENCY = 4;
-
-/** The show a probe uses when the caller has none. */
-const DEFAULT_IDS = { malId: 20, aniListId: 21 };
-const DEFAULT_EPISODE = 1;
 
 let checking = false;
 
-/**
- * Runs `task` over `items`, at most `limit` at a time, preserving order.
- * Small and local on purpose: the probe is the only caller, and a dependency
- * for four lines would be worse than the four lines.
- */
-async function mapLimited<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const index = next;
-      if (index >= items.length) return;
-      next += 1;
-      results[index] = await task(items[index]);
+export function buildServerPingsFromTelemetry(
+  telemetry: EngineTelemetryMap = readEngineTelemetry(),
+  now = Date.now()
+): ServerPing[] {
+  return STREAM_SERVERS.map((server) => {
+    const stats = telemetry[server.id];
+    if (!stats || now - stats.lastUsedAt > ENGINE_TELEMETRY_STALE_MS) {
+      return { id: server.id, label: server.label, ok: false, measured: false, latency: null };
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
+    const ok =
+      stats.successes > 0 &&
+      !isEngineCoolingDown(stats, now) &&
+      stats.consecutiveFailures < 2;
+    return {
+      id: server.id,
+      label: server.label,
+      ok,
+      measured: true,
+      latency: stats.successes > 0 ? stats.ewmaMs : null,
+    };
+  });
+}
+
+export function computeHealthStatus(
+  catalog: boolean | null,
+  servers: ServerPing[]
+): HealthStatus {
+  if (catalog === null) return "checking";
+  if (!catalog) return "offline";
+  const measured = servers.filter((s) => s.measured);
+  if (measured.length === 0) return "online";
+  const okCount = measured.filter((s) => s.ok).length;
+  if (okCount === measured.length) return "online";
+  if (okCount > 0 || measured.length < servers.length) return "degraded";
+  return "offline";
 }
 
 const useApiHealth = create<ApiHealthState>((set, get) => ({
   status: "checking",
   catalog: null,
-  servers: STREAM_SERVERS.map((s) => ({ id: s.id, label: s.label, ok: false })),
+  servers: buildServerPingsFromTelemetry(),
   checkedAt: null,
+  syncTelemetry: () => {
+    const servers = buildServerPingsFromTelemetry();
+    const { catalog } = get();
+    set({
+      servers,
+      status: computeHealthStatus(catalog, servers),
+    });
+  },
   runChecks: async (options) => {
     if (checking) return;
     const fresh =
       !options?.force &&
       get().checkedAt !== null &&
       Date.now() - (get().checkedAt as number) < HEALTH_TTL_MS;
-    if (fresh) return;
+    if (fresh) {
+      get().syncTelemetry();
+      return;
+    }
 
     checking = true;
     set({ status: "checking" });
 
-    const [catalog, servers] = await Promise.all([
-      pingCatalog(),
-      mapLimited(STREAM_SERVERS, HEALTH_CONCURRENCY, async (server) => ({
-        ...(await pingServer(server, DEFAULT_IDS, DEFAULT_EPISODE, "sub", 7000)),
-        label: server.label,
-      })),
-    ]).finally(() => {
+    let catalog = false;
+    try {
+      catalog = await pingCatalog();
+    } finally {
       checking = false;
-    });
+    }
 
-    const okCount = servers.filter((s) => s.ok).length;
-    const status: HealthStatus = !catalog
-      ? "offline"
-      : okCount === servers.length
-        ? "online"
-        : okCount > 0
-          ? "degraded"
-          : "offline";
+    const servers = buildServerPingsFromTelemetry();
+    const status = computeHealthStatus(catalog, servers);
     set({ catalog, servers, checkedAt: Date.now(), status });
   },
 }));
+
+subscribeEngineTelemetry(() => {
+  useApiHealth.getState().syncTelemetry();
+});
 
 export default useApiHealth;

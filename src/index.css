@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./liquid-glass.css";
+@import "./styles/wave-c.css";
 
 /* ─────────────────────────────────────────────────────────────
    Otaku — design foundation
@@ -33,6 +34,8 @@
   --ink-faint: #d5e0ef;
   --accent: #b6caff;
   --success: #7ce5b0;
+  --player-marker-skip: rgba(232, 199, 123, 0.88);
+  --player-marker-loop: rgba(136, 216, 245, 0.9);
 
   --r-sm: 12px;
   --r-md: 18px;
@@ -79,6 +82,11 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+@media (max-width: 767px) {
+  body {
+    text-rendering: auto;
+  }
 }
 
 /* The wallpaper gives the live optical layer something to refract.
@@ -161,7 +169,7 @@ body {
     linear-gradient(180deg, rgba(6, 14, 28, calc(var(--custom-wallpaper-dim, 0.28) + 0.12)) 0%, rgba(6, 14, 28, var(--custom-wallpaper-dim, 0.28)) 48%, rgba(6, 14, 28, calc(var(--custom-wallpaper-dim, 0.28) + 0.22)) 100%);
 }
 
-/* vignette + grain, so the ramp reads photographic rather than flat */
+/* vignette so the ramp reads photographic rather than flat */
 .grain {
   position: fixed;
   inset: 0;
@@ -170,18 +178,8 @@ body {
   contain: strict;
   background: radial-gradient(130% 100% at 50% 36%, transparent 44%, rgba(4, 15, 30, 0.28) 100%);
 }
-
-.grain::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.012;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 220 220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-@media (pointer: coarse) {
-  /* Full-viewport SVG feTurbulence + overlay blend stalls mobile GPUs while scrolling. */
-  .grain::after {
+@media (pointer: coarse), (max-width: 767px) {
+  .grain {
     display: none;
   }
 }
@@ -195,7 +193,12 @@ body {
 :focus-visible {
   outline: 2px solid rgba(255, 255, 255, 0.9);
   outline-offset: 2px;
-  border-radius: var(--r-sm);
+}
+.native-player :focus-visible {
+  outline-offset: -2px;
+}
+.native-player input[type="range"]:focus-visible {
+  outline-offset: 0;
 }
 .card-light :focus-visible {
   outline-color: rgba(20, 22, 30, 0.6);
@@ -226,10 +229,10 @@ kbd {
 }
 @keyframes shimmer {
   0% {
-    background-position: -400px 0;
+    transform: translate3d(-100%, 0, 0);
   }
   100% {
-    background-position: 400px 0;
+    transform: translate3d(100%, 0, 0);
   }
 }
 
@@ -323,10 +326,11 @@ video::cue {
   }
 
   .press {
-    transition: transform 0.16s var(--ease-spring);
+    touch-action: manipulation;
+    transition: transform 160ms var(--spring-press, var(--ease-spring));
   }
   .press:active {
-    transform: scale(0.97);
+    transform: scale3d(0.965, 0.965, 1);
   }
 
   /* Two range inputs share one track so a clip has a start and an end thumb.
@@ -383,25 +387,46 @@ video::cue {
     outline-offset: 2px;
   }
 
+  .shimmer,
+  .shimmer-dark {
+    position: relative;
+    overflow: hidden;
+  }
   .shimmer {
-    background: linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.05) 0%,
-      rgba(255, 255, 255, 0.13) 42%,
-      rgba(255, 255, 255, 0.05) 82%
-    );
-    background-size: 800px 100%;
-    animation: shimmer 1.6s linear infinite;
+    background: rgba(255, 255, 255, 0.06);
   }
   .shimmer-dark {
+    background: rgba(20, 22, 30, 0.05);
+  }
+  .shimmer::after,
+  .shimmer-dark::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    will-change: transform;
+    animation: shimmer 1.6s linear infinite;
+  }
+  .shimmer::after {
     background: linear-gradient(
       90deg,
-      rgba(20, 22, 30, 0.04) 0%,
-      rgba(20, 22, 30, 0.1) 42%,
-      rgba(20, 22, 30, 0.04) 82%
+      transparent 0%,
+      rgba(255, 255, 255, 0.13) 45%,
+      transparent 90%
     );
-    background-size: 800px 100%;
-    animation: shimmer 1.6s linear infinite;
+  }
+  .shimmer-dark::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(20, 22, 30, 0.10) 45%,
+      transparent 90%
+    );
+  }
+  .shimmer[data-loaded="true"]::after,
+  .shimmer-dark[data-loaded="true"]::after {
+    animation: none;
+    display: none;
   }
 
   .reveal {
@@ -422,30 +447,64 @@ video::cue {
   }
 
   .rail-perf {
+    contain: layout style paint;
     content-visibility: auto;
-    contain-intrinsic-size: 1px 300px;
+    contain-intrinsic-size: auto 264px;
+  }
+
+  /* Below-fold non-glass wrappers skip offscreen layout/paint without clipping -1px Fresnel rims */
+  @supports (content-visibility: auto) {
+    footer.site-footer-safe {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 240px;
+    }
+  }
+
+  /* Chrome 64-84 containment fallback + Chrome 85+ content-visibility: auto:
+     skip offscreen layout/paint for poster cards and carousels while preserving
+     exact 2:3 intrinsic geometry to prevent scrollbar/layout jumps. */
+  .anime-card-perf {
+    contain: layout style paint;
+  }
+
+  .carousel-perf {
+    contain: layout style paint;
+  }
+
+  @supports (content-visibility: auto) {
+    .anime-card-perf {
+      content-visibility: auto;
+      contain-intrinsic-size: 180px 270px;
+    }
+
+    .carousel-perf {
+      content-visibility: auto;
+      contain-intrinsic-size: 1px 400px;
+    }
   }
 
   .lift {
-    transition:
-      transform 0.4s var(--ease-out),
-      box-shadow 0.4s var(--ease-out);
+    transition: transform 280ms var(--spring-snappy, var(--ease-out));
   }
   .lift:hover {
-    transform: translateY(-4px);
-    box-shadow: var(--shadow-3);
+    transform: translate3d(0, -4px, 0);
   }
 
-  /* Mobile viewport + safe-area spacing. The nav is fixed above the
-     device gesture area, and pages reserve room so the dock can't cover
-     the last interactive control. */
+  /* Mobile viewport + safe-area spacing. Promote outer <nav> wrappers onto their
+     own compositor layers (never directly on .liquid-mobile-dock). */
   .app-top-safe-area {
     padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));
+    will-change: transform;
+    transform: translateZ(0);
+    contain: layout style;
   }
   .mobile-dock-safe-area {
     padding-right: max(1rem, env(safe-area-inset-right, 0px));
     padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
     padding-left: max(1rem, env(safe-area-inset-left, 0px));
+    will-change: transform;
+    transform: translateZ(0);
+    contain: layout style;
   }
   .page-content {
     padding-top: calc(7rem + env(safe-area-inset-top, 0px));
@@ -620,9 +679,7 @@ video::cue {
       0 1px 2px rgba(0, 14, 31, 0.18),
       inset 0 0 0 1px rgba(255, 255, 255, 0.16);
     transform: scale(calc(1 - (var(--sink, 0) / 100) * 0.055));
-    transition:
-      box-shadow 0.35s var(--ease-out),
-      transform 0.2s var(--ease-out);
+    transition: transform 200ms var(--ease-out);
     cursor: grab;
     -webkit-tap-highlight-color: transparent;
   }
@@ -643,7 +700,6 @@ video::cue {
     object-fit: cover;
     pointer-events: none;
     -webkit-user-drag: none;
-    transition: filter 0.5s var(--ease-out);
   }
   .carousel__card.is-front img {
     filter: saturate(1.03);
@@ -811,6 +867,9 @@ video::cue {
 .anime-backdrop.is-active { opacity: 1; }
 .anime-backdrop__art { position: relative; display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
 .anime-backdrop__ambient { position: absolute; inset: -8%; width: 116%; height: 116%; max-width: none; object-fit: cover; filter: blur(36px) saturate(0.85) brightness(0.8); }
+@media (max-width: 767px) {
+  .anime-backdrop__ambient { filter: none; opacity: 0.28; }
+}
 .anime-backdrop__art--portrait { object-position: center 28%; }
 .anime-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, #050e1d4d, #07162614 65%), linear-gradient(180deg, #050e1d66, #0716261a 40%, #07121de0); }
 @media (prefers-reduced-motion: reduce) { .anime-backdrop { transition: none; } }
@@ -847,7 +906,7 @@ video::cue {
   .site-footer-safe--compact { padding-top: 1.5rem; padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px)); }
 }
 
-/* ── Zenkai Brand Motion & Launch Choreography ───────────────────────────── */
+/* ── Zenkai Brand Motion & Launch Choreography ───────────────────────── */
 
 .zenkai-logo {
   transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1), filter 280ms ease;
@@ -1099,3 +1158,255 @@ button:hover > .zenkai-logo .zenkai-logo__caustic {
     transform: none;
   }
 }
+
+/* Off-screen & hidden-tab CSS animation pause governor (Chrome 64+ safe selectors) */
+.shimmer[data-anim-paused="true"],
+.shimmer-dark[data-anim-paused="true"],
+.shimmer[data-anim-paused="true"]::after,
+.shimmer-dark[data-anim-paused="true"]::after,
+.carousel__floater[data-anim-paused="true"],
+.zenkai-logo__caustic[data-anim-paused="true"],
+.zenkai-logo__sheen-layer[data-anim-paused="true"],
+html[data-page-hidden="true"] .shimmer,
+html[data-page-hidden="true"] .shimmer-dark,
+html[data-page-hidden="true"] .shimmer::after,
+html[data-page-hidden="true"] .shimmer-dark::after,
+html[data-page-hidden="true"] .carousel__floater,
+html[data-page-hidden="true"] .zenkai-logo__caustic,
+html[data-page-hidden="true"] .zenkai-logo__sheen-layer,
+html[data-lite-glass="on"] .zenkai-logo__caustic,
+html[data-lite-glass="on"] .zenkai-logo__sheen-layer {
+  animation-play-state: paused !important;
+}
+
+/* Drop permanent will-change on idle shimmers and carousel slots on lite tier */
+html[data-lite-glass="on"] .shimmer::after,
+html[data-lite-glass="on"] .shimmer-dark::after,
+html[data-lite-glass="on"] .carousel__slot,
+html[data-lite-glass="on"] .carousel__floater,
+html[data-lite-glass="on"] .zenkai-logo {
+  will-change: auto;
+}
+
+/* Android TV / Leanback D-Pad high-contrast focus ring (Chrome 64+ safe) */
+html[data-tv="true"] button:focus,
+html[data-tv="true"] a:focus,
+html[data-tv="true"] input:focus,
+html[data-tv="true"] select:focus,
+html[data-tv="true"] [tabindex]:focus {
+  outline: 3px solid #ffffff !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.28) !important;
+  transform: scale(1.03);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+/* ── Android Picture-in-Picture Clean Viewport Mode (Chrome 64+ safe) ──
+   When MainActivity enters Android PiP, the entire WebView shrinks into
+   the floating 16:9 PiP window (often 220-260px wide, narrower than the
+   320px normal body min-width). Reset viewport sizing and ancestor
+   containing blocks, hide all surrounding page UI, and expand the active
+   video stage to fill 100% of the PiP viewport edge-to-edge. */
+html.zenkai-android-pip,
+html.zenkai-android-pip body,
+html.zenkai-android-pip #root,
+html[data-android-pip="true"],
+html[data-android-pip="true"] body,
+html[data-android-pip="true"] #root {
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  overflow: hidden !important;
+  background: #000000 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* Neutralize ancestor containing blocks (transform/filter/contain/animation)
+   so position: fixed on .watch-player / .otaku-player-wrap ALWAYS anchors
+   to the true PiP viewport instead of a shifted or clipped ancestor. */
+html.zenkai-android-pip #root,
+html.zenkai-android-pip #main,
+html.zenkai-android-pip .zenkai-route-in,
+html.zenkai-android-pip .watch-page,
+html.zenkai-android-pip [data-pip-watch-container="true"],
+html.zenkai-android-pip .watch-stage-col,
+html.zenkai-android-pip [data-testid="watch-player-stage"],
+html[data-android-pip="true"] #root,
+html[data-android-pip="true"] #main,
+html[data-android-pip="true"] .zenkai-route-in,
+html[data-android-pip="true"] .watch-page,
+html[data-android-pip="true"] [data-pip-watch-container="true"],
+html[data-android-pip="true"] .watch-stage-col,
+html[data-android-pip="true"] [data-testid="watch-player-stage"] {
+  position: static !important;
+  isolation: auto !important;
+  transform: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  contain: none !important;
+  perspective: none !important;
+  will-change: auto !important;
+  animation: none !important;
+  overflow: visible !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  max-width: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  z-index: auto !important;
+}
+
+html.zenkai-android-pip [data-testid="watch-player-stage"] ~ *,
+html.zenkai-android-pip .watch-stage-col ~ *,
+html[data-android-pip="true"] [data-testid="watch-player-stage"] ~ *,
+html[data-android-pip="true"] .watch-stage-col ~ * {
+  display: none !important;
+}
+
+html.zenkai-android-pip .watch-player,
+html.zenkai-android-pip .watch-player.watch-player--landscape,
+html.zenkai-android-pip .watch-player.watch-player--mini,
+html.zenkai-android-pip .otaku-player-wrap,
+html[data-android-pip="true"] .watch-player,
+html[data-android-pip="true"] .watch-player.watch-player--landscape,
+html[data-android-pip="true"] .watch-player.watch-player--mini,
+html[data-android-pip="true"] .otaku-player-wrap {
+  position: fixed !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+  contain: none !important;
+  z-index: 2147483647 !important;
+  background: #000000 !important;
+}
+
+html.zenkai-android-pip .watch-player .native-player,
+html.zenkai-android-pip .otaku-player-wrap .otaku-player-root,
+html[data-android-pip="true"] .watch-player .native-player,
+html[data-android-pip="true"] .otaku-player-wrap .otaku-player-root {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  background: #000000 !important;
+}
+
+html.zenkai-android-pip .watch-player video,
+html.zenkai-android-pip .otaku-player-wrap video,
+html[data-android-pip="true"] .watch-player video,
+html[data-android-pip="true"] .otaku-player-wrap video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+}
+
+/* Hide surrounding page chrome, navbars, backdrops, toasts, and floating buttons during Android PiP */
+html.zenkai-android-pip nav,
+html.zenkai-android-pip footer,
+html.zenkai-android-pip .aurora,
+html.zenkai-android-pip .grain,
+html.zenkai-android-pip .anime-backdrop,
+html.zenkai-android-pip .liquid-watch-nav,
+html.zenkai-android-pip .watch-exit,
+html.zenkai-android-pip .skip-link,
+html.zenkai-android-pip [data-testid="direct-recovery-pill"],
+html.zenkai-android-pip [data-testid="lights-off-scrim"],
+html.zenkai-android-pip [data-testid="watch-outer-ambient-glow"],
+html.zenkai-android-pip [data-testid="miniplayer-stage-placeholder"],
+html.zenkai-android-pip [data-pip-hide="true"],
+html[data-android-pip="true"] nav,
+html[data-android-pip="true"] footer,
+html[data-android-pip="true"] .aurora,
+html[data-android-pip="true"] .grain,
+html[data-android-pip="true"] .anime-backdrop,
+html[data-android-pip="true"] .liquid-watch-nav,
+html[data-android-pip="true"] .watch-exit,
+html[data-android-pip="true"] .skip-link,
+html[data-android-pip="true"] [data-testid="direct-recovery-pill"],
+html[data-android-pip="true"] [data-testid="lights-off-scrim"],
+html[data-android-pip="true"] [data-testid="watch-outer-ambient-glow"],
+html[data-android-pip="true"] [data-testid="miniplayer-stage-placeholder"],
+html[data-android-pip="true"] [data-pip-hide="true"] {
+  display: none !important;
+}
+
+/* Clean, unobstructed subtitle placement inside the compact Android PiP window */
+.player-subtitle-overlay--android-pip-top {
+  top: 6px;
+  left: 8px;
+  right: 8px;
+}
+
+.player-subtitle-overlay--android-pip-bottom {
+  bottom: 6px;
+  left: 8px;
+  right: 8px;
+}
+
+/* Progressive compositor-only scroll-driven animations (Chrome 115+, safe no-op on Chrome 64-114) */
+@supports (animation-timeline: scroll()) {
+  @keyframes zenkai-scroll-progress-scale {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  @keyframes zenkai-scroll-progress-reveal {
+    0% {
+      opacity: 0;
+    }
+    2% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+
+  .zenkai-scroll-progress-wrap {
+    animation: zenkai-scroll-progress-reveal linear both;
+    animation-timeline: scroll(root y);
+  }
+
+  .zenkai-scroll-progress-bar {
+    animation: zenkai-scroll-progress-scale linear both;
+    animation-timeline: scroll(root y);
+  }
+
+  @keyframes zenkai-back-to-top-ring {
+    from {
+      stroke-dashoffset: 125.6637;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  .zenkai-back-to-top-ring {
+    animation: zenkai-back-to-top-ring linear both;
+    animation-timeline: scroll(root y);
+  }
+}
+

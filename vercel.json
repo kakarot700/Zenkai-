@@ -9,6 +9,36 @@
       "memory": 1024
     }
   },
+  "rewrites": [
+    {
+      "source": "/api/oauth-anilist",
+      "destination": "/api/oauth?provider=anilist"
+    },
+    {
+      "source": "/api/oauth-mal",
+      "destination": "/api/oauth?provider=mal"
+    },
+    {
+      "source": "/api/translate-frame",
+      "destination": "/api/translate?target=frame"
+    },
+    {
+      "source": "/api/translate-subtitles",
+      "destination": "/api/translate?target=subtitles"
+    },
+    {
+      "source": "/api/theme-download",
+      "destination": "/api/themes?mode=download"
+    },
+    {
+      "source": "/api/dict/jisho",
+      "destination": "/api/util?route=jisho"
+    },
+    {
+      "source": "/api/discussion",
+      "destination": "/api/util?route=discussion"
+    }
+  ],
   "headers": [
     {
       "source": "/downloads/(.*)",

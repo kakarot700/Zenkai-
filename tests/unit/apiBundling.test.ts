@@ -20,7 +20,9 @@ const ENTRIES = [
   "api/source.ts",
   "api/android-release.ts",
   "api/themes.ts",
-  "api/theme-download.ts",
+  "api/oauth.ts",
+  "api/translate.ts",
+  "api/util.ts",
 ];
 
 /** `import … from "x"`, `import "x"`, `export … from "x"`, `import("x")`. */

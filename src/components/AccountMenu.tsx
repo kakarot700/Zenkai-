@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
-import { BsBookmarkHeartFill, BsClockHistory, BsCompass, BsGear, BsGraphUpArrow } from "react-icons/bs";
+import { BsBookmarkHeartFill, BsClockHistory, BsCloudArrowDown, BsCompass, BsGear, BsGraphUpArrow } from "react-icons/bs";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import useAuthStore from "@/hooks/useAuthStore";
 import useFocusTrap from "@/hooks/useFocusTrap";
-import { useSpotlightTourStore } from "@/components/SpotlightTour";
+import { useSpotlightTourStore } from "@/lib/spotlightTourStore";
 import ProfileAvatar from "./ProfileAvatar";
 import PWAInstallButton from "./PWAInstallButton";
 
@@ -14,6 +14,7 @@ interface AccountMenuProps {
 
 const LINKS = [
   { to: "/mylist", label: "My List", icon: <BsBookmarkHeartFill size={13} /> },
+  { to: "/downloads", label: "Offline Vault", icon: <BsCloudArrowDown size={13} /> },
   { to: "/history", label: "Watch history", icon: <BsClockHistory size={13} /> },
   { to: "/stats", label: "Stats & achievements", icon: <BsGraphUpArrow size={13} /> },
   { to: "/settings", label: "Settings & Subtitles", icon: <BsGear size={13} /> },

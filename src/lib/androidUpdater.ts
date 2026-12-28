@@ -36,30 +36,33 @@ export interface AndroidUpdateProgress {
 }
 
 export const BUNDLED_ANDROID_VERSION: InstalledAndroidVersion = {
-  versionName: "1.4.2",
-  versionCode: 9,
+  versionName: "2.0.0",
+  versionCode: 10,
   packageName: "app.otaku.anime",
 };
 
 export const FALLBACK_ANDROID_RELEASE: AndroidReleaseInfo = {
-  versionName: "1.4.1",
-  versionCode: 8,
-  apkFileName: "zenkai-1.4.1.apk",
-  apkUrl: "https://zenkai.devs.surf/api/android-release?download=1",
+  versionName: "2.0.0",
+  versionCode: 10,
+  apkFileName: "zenkai-2.0.0.apk",
+  apkUrl: "https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk",
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: "https://zenkai.devs.surf",
   minAndroid: "7.0+",
   sizeBytes: null,
   publishedAt: null,
   notes: [
-    "Zenkai 1.4.1 aligns the bundled updater with the current Android release.",
-    "Includes Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
-    "Signed with the same Android release identity as v1.4.0, so v1.4.0 can update in place.",
+    "Zenkai 2.0.0 Android release (app.otaku.anime) — promotes all Zankai v2 upgrades back to main Zenkai.",
+    "Includes native HyperRes-2x OES/Media3 ExoPlayer renderer, Z4KW on-demand weight cache, Android PiP hardening, Zero-Failure Perf Phases 0-2, and Cloudflare relay offload.",
+    "Signed with the original Zenkai v3 release keystore; updates v1.4.2 and earlier in place.",
   ],
   source: "manifest",
 };
 
-const TRUSTED_APK_HOSTS = new Set(["zenkai.devs.surf", "zenkai-roan.vercel.app"]);
+const TRUSTED_APK_HOSTS = new Set([
+  "zenkai.devs.surf",
+  "zenkai-roan.vercel.app",
+]);
 
 /** Compare two semantic versions like "1.2.0" vs "1.1.9". Returns 1, 0, or -1. */
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {
@@ -251,7 +254,10 @@ export async function fetchLatestAndroidRelease(
   // Native Capacitor assets use a local WebView origin. Query the public
   // website so older installed APKs receive the current release metadata.
   const endpoints = nativeAndroid
-    ? ["https://zenkai.devs.surf/api/android-release", "https://zenkai-roan.vercel.app/api/android-release"]
+    ? [
+        "https://zenkai.devs.surf/api/android-release",
+        "https://zenkai-roan.vercel.app/api/android-release",
+      ]
     : ["/api/android-release", "/android-release.json"];
 
   for (const endpoint of endpoints) {

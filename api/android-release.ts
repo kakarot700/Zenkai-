@@ -21,23 +21,26 @@ interface ReleasePayload {
 
 const SITE_ORIGIN = "https://zenkai.devs.surf";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
-// The updater bundled in 1.4.1 and 1.4.2 trusts the Vercel hostname, not the
-// canonical website hostname. Keep this URL direct and avoid any redirect.
+// Serve the APK directly from the trusted Vercel origin without redirecting.
 const NATIVE_APK_ORIGIN = "https://zenkai-roan.vercel.app";
 const nativeApkUrl = (fileName: string) => `${NATIVE_APK_ORIGIN}/downloads/${encodeURIComponent(fileName)}`;
 const CACHE_TTL_MS = 60_000;
 const FALLBACK: ReleasePayload = {
   ok: true,
-  versionName: "1.4.1",
-  versionCode: 8,
-  apkFileName: "zenkai-1.4.1.apk",
-  apkUrl: nativeApkUrl("zenkai-1.4.1.apk"),
+  versionName: "2.0.0",
+  versionCode: 10,
+  apkFileName: "zenkai-2.0.0.apk",
+  apkUrl: nativeApkUrl("zenkai-2.0.0.apk"),
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
   minAndroid: "7.0+",
   sizeBytes: null,
   publishedAt: null,
-  notes: ["Zenkai 1.4.1 Android release.", "Signed with the same release identity as v1.4.0; update in place."],
+  notes: [
+    "Zenkai 2.0.0 Android release (app.otaku.anime) — promotes all Zankai v2 upgrades back to main Zenkai.",
+    "Includes native HyperRes-2x OES/Media3 ExoPlayer renderer, Z4KW on-demand weight cache, Android PiP hardening, Zero-Failure Perf Phases 0-2, and Cloudflare relay offload.",
+    "Signed with the original Zenkai v3 release keystore; updates v1.4.2 and earlier in place.",
+  ],
   source: "manifest",
 };
 

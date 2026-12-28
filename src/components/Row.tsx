@@ -24,14 +24,14 @@ const Row: React.FC<RowProps> = ({ title, to, children }) => {
       <div className="relative">
         <div
           ref={ref}
-          className="no-scrollbar flex gap-3 overflow-x-auto scroll-smooth pb-1"
-          style={{
-            maskImage: "linear-gradient(to right, black 95%, transparent)",
-            WebkitMaskImage: "linear-gradient(to right, black 95%, transparent)",
-          }}
+          className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-contain pb-1"
         >
           {children}
         </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-black/30 to-transparent"
+        />
 
         {[-1, 1].map((dir) => (
           <button

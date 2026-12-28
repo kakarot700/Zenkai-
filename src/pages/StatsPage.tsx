@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { BsCheckLg, BsClock, BsFillPlayFill, BsGraphUpArrow, BsStarFill, BsTagsFill } from "react-icons/bs";
+import { BsCheckLg, BsClock, BsFillPlayFill, BsGraphUpArrow, BsGrid3X3GapFill, BsStarFill, BsStars, BsTagsFill } from "react-icons/bs";
 import AchievementsGrid from "@/components/AchievementsGrid";
 import CountUp from "@/components/CountUp";
 import PageShell from "@/components/PageShell";
 import { Card, EmptyState, IconBadge, InfoRow, Panel } from "@/components/ui";
-import { getShow, type ShowSummary } from "@/server/allanime";
+import { getShowSummaries, type LibraryShowSummary } from "@/server/allanime";
 import useUserList, { STATUS_META, getEntry, listIds, type ListStatus } from "@/lib/userlist";
 import { buildContext } from "@/lib/achievements";
-import { mapInBatches } from "@/lib/batches";
+import type { ShareCardMode } from "@/components/ShareCardModal";
+
+const ShareCardModal = lazy(() => import("@/components/ShareCardModal"));
 
 const STATUS_COLORS: Record<ListStatus, string> = {
   watching: "#7f8ef9",
@@ -18,9 +20,7 @@ const STATUS_COLORS: Record<ListStatus, string> = {
   dropped: "#94a3b8",
 };
 
-interface EnrichedShow extends ShowSummary {
-  genres: string[];
-}
+type EnrichedShow = LibraryShowSummary;
 
 export default function StatsPage() {
   const entries = useUserList((s) => s.entries);
@@ -28,6 +28,7 @@ export default function StatsPage() {
   const events = useUserList((s) => s.events);
 
   const [shows, setShows] = useState<Map<string, EnrichedShow>>(new Map());
+  const [shareModalMode, setShareModalMode] = useState<ShareCardMode | null>(null);
 
   // Derived from `entries` alone: the array is stable across renders that do
   // not touch the list, and the string key below is what the fetch keys on.
@@ -36,29 +37,19 @@ export default function StatsPage() {
 
   useEffect(() => {
     let alive = true;
-    if (listedIds.length === 0) return;
-    mapInBatches(
-      listedIds,
-      async (id) => [id, await getShow(id)
-        .then((s): EnrichedShow => ({
-          _id: id,
-          name: s.name,
-          malId: s.malId,
-          aniListId: s.aniListId,
-          episodeCount: s.episodeCount,
-          thumbnail: s.thumbnail,
-          score: s.score,
-          type: s.type,
-          rating: s.rating,
-          status: s.status,
-          genres: s.genres,
-        }))
-        .catch(() => null)] as const,
-      () => !alive
-    ).then((list) => {
+    if (listedIds.length === 0) {
+      setShows(new Map());
+      return;
+    }
+    void getShowSummaries(listedIds, {
+      cancelled: () => !alive,
+    }).then((resolved) => {
       if (!alive) return;
       const map = new Map<string, EnrichedShow>();
-      list.forEach(([id, show]) => show && map.set(id, show));
+      for (const id of listedIds) {
+        const show = resolved.get(id);
+        if (show) map.set(id, show);
+      }
       setShows(map);
     });
     return () => {
@@ -159,13 +150,33 @@ export default function StatsPage() {
       subtitle="Charts and achievements built from your watch history on this device."
       width="wide"
       action={
-        <Link
-          data-tour="stats-mylist"
-          to="/mylist"
-          className="glass press inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 transition hover:bg-white/20"
-        >
-          Open My List
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="open-wrapped-btn"
+            onClick={() => setShareModalMode("wrapped")}
+            className="glass liquid-primary press inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold text-[var(--ink)] transition hover:bg-white/20"
+          >
+            <BsStars size={13} />
+            Zankai Wrapped
+          </button>
+          <button
+            type="button"
+            data-testid="open-3x3-btn"
+            onClick={() => setShareModalMode("grid3x3")}
+            className="glass press inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 transition hover:bg-white/20"
+          >
+            <BsGrid3X3GapFill size={12} />
+            3×3 Grid
+          </button>
+          <Link
+            data-tour="stats-mylist"
+            to="/mylist"
+            className="glass press inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-semibold text-white/90 transition hover:bg-white/20"
+          >
+            Open My List
+          </Link>
+        </div>
       }
     >
       <div data-tour="stats-overview">
@@ -255,7 +266,7 @@ export default function StatsPage() {
                             alt={show.name}
                             loading="lazy"
                             className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                          />
+                            decoding="async" />
                         )}
                         <span className="absolute right-1.5 top-1.5 rounded-full media-badge px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
                           ★ {rating}
@@ -332,8 +343,8 @@ export default function StatsPage() {
                       </div>
                       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
                         <div
-                          className="h-full rounded-full bg-[var(--accent)]"
-                          style={{ width: `${(count / stats.maxGenre) * 100}%` }}
+                          className="h-full w-full origin-left rounded-full bg-[var(--accent)]"
+                          style={{ transform: `scaleX(${Math.max(0, Math.min(1, count / stats.maxGenre))})` }}
                         />
                       </div>
                     </div>
@@ -356,6 +367,17 @@ export default function StatsPage() {
         </>
       )}
       </div>
+
+      {shareModalMode && (
+        <Suspense fallback={null}>
+          <ShareCardModal
+            open={Boolean(shareModalMode)}
+            initialMode={shareModalMode}
+            shows={shows}
+            onClose={() => setShareModalMode(null)}
+          />
+        </Suspense>
+      )}
     </PageShell>
   );
 }

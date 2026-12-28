@@ -17,8 +17,8 @@ test("sanitizeDownloadFilename strips path traversal and unsafe characters", () 
 });
 
 test("isValidNativeDownloadUrl accepts public HTTPS URLs and blocks http/localhost/invalid", () => {
-  assert.equal(isValidNativeDownloadUrl("https://zenkai-roan.vercel.app/api/episode?u=1"), true);
-  assert.equal(isValidNativeDownloadUrl("http://zenkai-roan.vercel.app/api/episode?u=1"), false);
+  assert.equal(isValidNativeDownloadUrl("https://zenkai.devs.surf/api/episode?u=1"), true);
+  assert.equal(isValidNativeDownloadUrl("http://zenkai.devs.surf/api/episode?u=1"), false);
   assert.equal(isValidNativeDownloadUrl("https://localhost/api/episode"), false);
   assert.equal(isValidNativeDownloadUrl("https://127.0.0.1/api/episode"), false);
   assert.equal(isValidNativeDownloadUrl("blob:https://localhost/1234"), false);
@@ -124,7 +124,7 @@ test("downloadUrlNative validates URL and invokes native DownloadManager plugin"
     },
   };
 
-  const res = await downloadUrlNative("https://zenkai-roan.vercel.app/api/episode?u=1", {
+  const res = await downloadUrlNative("https://zenkai.devs.surf/api/episode?u=1", {
     filename: "Ao no Hako - E01.mp4",
     mimeType: "video/mp4",
     win: mockWin,
@@ -132,7 +132,7 @@ test("downloadUrlNative validates URL and invokes native DownloadManager plugin"
   assert.equal(res?.status, "queued");
   assert.equal(res?.downloadId, 42);
   assert.deepEqual(seen, {
-    url: "https://zenkai-roan.vercel.app/api/episode?u=1",
+    url: "https://zenkai.devs.surf/api/episode?u=1",
     filename: "Ao no Hako - E01.mp4",
     mimeType: "video/mp4",
   });
@@ -141,5 +141,39 @@ test("downloadUrlNative validates URL and invokes native DownloadManager plugin"
     () => downloadUrlNative("http://evil.example/a.mp4", { win: mockWin }),
     /Only public HTTPS/
   );
-  assert.equal(await downloadUrlNative("https://zenkai-roan.vercel.app/a.mp4", { win: null }), null);
+  assert.equal(await downloadUrlNative("https://zenkai.devs.surf/a.mp4", { win: null }), null);
+});
+
+test("saveBlobNative and downloadUrlNative preserve native permission rejection messages", async () => {
+  const deniedMessage =
+    "Storage permission is required to save files to Downloads on this Android version.";
+  const mockWin = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => "android",
+      Plugins: {
+        ZenkaiDownloader: {
+          downloadUrl: async () => {
+            throw { message: deniedMessage };
+          },
+          beginFile: async () => {
+            throw { message: deniedMessage };
+          },
+          appendChunk: async () => ({ writtenBytes: 0 }),
+          finishFile: async () => ({ saved: true, filename: "clip.mp4" }),
+          abortFile: async () => undefined,
+        },
+      },
+    },
+  };
+
+  await assert.rejects(
+    () => downloadUrlNative("https://zenkai.devs.surf/api/episode?u=1", { win: mockWin }),
+    (err: unknown) => err instanceof Error && err.message === deniedMessage
+  );
+
+  await assert.rejects(
+    () => saveBlobNative(new Blob([new Uint8Array([1, 2, 3])]), "frame.png", { win: mockWin }),
+    (err: unknown) => err instanceof Error && err.message === deniedMessage
+  );
 });

@@ -10,7 +10,7 @@ import {
   BsX,
 } from "react-icons/bs";
 import useFocusTrap from "@/hooks/useFocusTrap";
-import { useSpotlightTourStore } from "@/components/SpotlightTour";
+import { useSpotlightTourStore } from "@/lib/spotlightTourStore";
 import {
   FEATURE_TUTORIAL_MODULES,
   SCREEN_TOUR_IDS,
@@ -178,7 +178,7 @@ export default function FeatureTutorialHub() {
   return (
     <div
       data-testid="feature-tutorial-hub"
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-[#030712]/72 p-3 backdrop-blur-md sm:p-5"
+      className="liquid-dialog-backdrop fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5"
       onClick={() => setHubOpen(false)}
     >
       <div
@@ -223,8 +223,8 @@ export default function FeatureTutorialHub() {
               </span>
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
                 <div
-                  className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300"
-                  style={{ width: `${progress.percent}%` }}
+                  className="h-full w-full origin-left rounded-full bg-[var(--accent)] transition-transform duration-300 will-change-transform"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, progress.percent / 100))})` }}
                 />
               </div>
               <span className="tnum shrink-0 text-[11.5px] font-semibold text-[var(--ink-soft)]">

@@ -115,7 +115,13 @@ test("the endpoint answers a probe so the sheet knows it can use it", async () =
   await handler(request("probe=1"), res as any);
   assert.equal(res.statusCode, 200);
   assert.match(res.headers["content-type"], /json/);
-  assert.equal(JSON.parse(res.chunks.length ? Buffer.concat(res.chunks).toString() : "").ok, true);
+  const body = JSON.parse(res.chunks.length ? Buffer.concat(res.chunks).toString() : "");
+  assert.equal(body.ok, true);
+  assert.ok(body.inFlight <= 12, `expected inFlight <= 12, got ${body.inFlight}`);
+  assert.ok(
+    body.maxBytes <= 200 * 1024 * 1024,
+    `expected maxBytes <= 200 MB, got ${body.maxBytes}`
+  );
 });
 
 test("a playlist is built into one file and sent as an attachment", async (t) => {
@@ -280,4 +286,40 @@ test("a client that hangs up mid-transfer stops the write, instead of buffering 
   await handler(request(`u=${encodeURIComponent("https://cdn.test/media.m3u8")}&name=x`), res);
   assert.equal(state.destroyed, true, "the socket was released, not written into");
   assert.equal(state.ended ?? false, false, "and not reported as a finished file");
+});
+
+test("DISABLE_SERVER_EPISODE_DOWNLOAD gates probe to { ok: false } and build requests to 503", async (t) => {
+  const prev = process.env.DISABLE_SERVER_EPISODE_DOWNLOAD;
+  const network = fakeNetwork();
+  t.after(() => {
+    network.restore();
+    if (prev === undefined) {
+      delete process.env.DISABLE_SERVER_EPISODE_DOWNLOAD;
+    } else {
+      process.env.DISABLE_SERVER_EPISODE_DOWNLOAD = prev;
+    }
+  });
+
+  for (const flag of ["1", "true", " TRUE "]) {
+    process.env.DISABLE_SERVER_EPISODE_DOWNLOAD = flag;
+
+    const probeRes = fakeRes();
+    await handler(request("probe=1"), probeRes as any);
+    assert.equal(probeRes.statusCode, 200, `probe with flag=${flag}`);
+    assert.match(probeRes.headers["content-type"], /json/);
+    assert.equal(probeRes.headers["cache-control"], "no-store");
+    const probeBody = JSON.parse(Buffer.concat(probeRes.chunks).toString());
+    assert.equal(probeBody.ok, false);
+    assert.equal(probeBody.disabled, true);
+
+    const buildRes = await call(`u=${encodeURIComponent("https://cdn.test/media.m3u8")}&name=Disabled`);
+    assert.equal(buildRes.statusCode, 503, `build with flag=${flag}`);
+    assert.match(buildRes.headers["content-type"], /json/);
+    assert.equal(buildRes.headers["cache-control"], "no-store");
+    const buildBody = JSON.parse(Buffer.concat(buildRes.chunks).toString());
+    assert.equal(buildBody.ok, false);
+    assert.match(buildBody.error, /disabled/i);
+  }
+
+  assert.deepEqual(network.asked, [], "no upstream segments fetched while server downloads are disabled");
 });

@@ -1,8 +1,9 @@
 // Cloudflare Pages mirror of the public Zenkai Android release endpoint.
 // The APK itself is served from the site's public/downloads directory.
-const SITE_ORIGIN = "https://zenkai-roan.vercel.app";
+const SITE_ORIGIN = "https://zenkai.devs.surf";
+const NATIVE_APK_ORIGIN = "https://zenkai-roan.vercel.app";
 const MANIFEST_URL = `${SITE_ORIGIN}/android-release.json`;
-const nativeApkUrl = (fileName: string) => `${SITE_ORIGIN}/downloads/${encodeURIComponent(fileName)}`;
+const nativeApkUrl = (fileName: string) => `${NATIVE_APK_ORIGIN}/downloads/${encodeURIComponent(fileName)}`;
 
 interface ReleasePayload {
   ok: true;
@@ -21,16 +22,20 @@ interface ReleasePayload {
 
 const FALLBACK: ReleasePayload = {
   ok: true,
-  versionName: "1.3.0",
-  versionCode: 6,
-  apkFileName: "zenkai-1.3.0.apk",
-  apkUrl: nativeApkUrl("zenkai-1.3.0.apk"),
+  versionName: "2.0.0",
+  versionCode: 10,
+  apkFileName: "zenkai-2.0.0.apk",
+  apkUrl: nativeApkUrl("zenkai-2.0.0.apk"),
   downloadUrl: "/api/android-release?download=1",
   releasePageUrl: SITE_ORIGIN,
   minAndroid: "7.0+",
   sizeBytes: null,
   publishedAt: null,
-  notes: ["Direct Zenkai Android APK download.", "Open the downloaded APK and confirm Install."],
+  notes: [
+    "Zenkai 2.0.0 Android release (app.otaku.anime) — promotes all Zankai v2 upgrades back to main Zenkai.",
+    "Includes native HyperRes-2x OES/Media3 ExoPlayer renderer, Z4KW on-demand weight cache, Android PiP hardening, Zero-Failure Perf Phases 0-2, and Cloudflare relay offload.",
+    "Signed with the original Zenkai v3 release keystore; updates v1.4.2 and earlier in place.",
+  ],
   source: "manifest",
 };
 

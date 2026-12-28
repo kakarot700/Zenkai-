@@ -11,6 +11,13 @@
 
 import { deviceStorage } from "@/lib/deviceStorage";
 import { canonicalId } from "@/lib/catalogIds";
+import {
+  ENGINE_TELEMETRY_STALE_MS,
+  isEngineCoolingDown,
+  readEngineTelemetry,
+  scoreEngine,
+  type EngineTelemetryMap,
+} from "@/lib/autoServer";
 import type { StreamLang } from "./streamTypes.js";
 export type { StreamLang } from "./streamTypes.js";
 
@@ -279,12 +286,17 @@ export function availableServers(
  */
 export function rankServers(options: {
   capable: StreamServer[];
-  health: ServerHealth[];
+  health?: ServerHealth[];
+  telemetry?: EngineTelemetryMap;
   failed: string[];
   /** the source in use, kept while it is still eligible */
   remember?: string | null;
+  now?: number;
 }): StreamServer[] {
-  const healthOf = (id: string) => options.health.find((row) => row.id === id);
+  const now = options.now ?? Date.now();
+  const telemetry = options.telemetry ?? readEngineTelemetry();
+  const healthList = options.health ?? [];
+  const healthOf = (id: string) => healthList.find((row) => row.id === id);
   /* A second door into a house with no episode is still the wrong house: the
      engines an episode has already failed on are tried last. */
   const spent = new Set(
@@ -293,10 +305,27 @@ export function rankServers(options: {
       .filter((family): family is string => Boolean(family))
   );
   const score = (server: StreamServer) => {
-    const found = healthOf(server.id);
-    const health = !found ? 1_000_000 : found.ok ? (found.latency ?? 5_000) : 10_000_000;
-    // Behind unmeasured sources, ahead of ones the probe could not reach.
-    return health + (spent.has(server.family) ? 2_000_000 : 0);
+    const stats = telemetry[server.id];
+    const hasFreshTelemetry = Boolean(stats && now - stats.lastUsedAt <= ENGINE_TELEMETRY_STALE_MS);
+    let healthScore: number;
+    if (hasFreshTelemetry && stats) {
+      const unhealthy =
+        isEngineCoolingDown(stats, now) || (stats.successes === 0 && stats.failures > 0);
+      const ewmaScore = scoreEngine(server.id, stats, now);
+      healthScore = unhealthy
+        ? 10_000_000 + Math.max(0, 500 - ewmaScore)
+        : Math.max(0, 10_000 - ewmaScore);
+    } else {
+      const found = healthOf(server.id);
+      const priorTieBreak = scoreEngine(server.id, undefined, now);
+      healthScore = !found
+        ? 1_000_000 - priorTieBreak
+        : found.ok
+          ? (found.latency ?? 5_000)
+          : 10_000_000;
+    }
+    // Behind unmeasured sources, ahead of ones known to be failing or cooling down.
+    return healthScore + (spent.has(server.family) ? 2_000_000 : 0);
   };
   const ranked = options.capable
     .filter((server) => !options.failed.includes(server.id))
@@ -382,16 +411,46 @@ export function saveAutoNext(on: boolean): void {
   }
 }
 
-// ── Server health / latency probing (cross-origin safe) ─────
-// Uses an opaque no-cors fetch: it resolves when the host answers
-// (we only care that it's reachable + how long it took), and
-// rejects on network failure -> lets us order & fail over servers.
+// ── Runtime EWMA server health (no opaque no-cors probing) ──
 export interface ServerHealth {
   id: string;
-  latency: number | null; // ms, null = unreachable
+  latency: number | null; // ms, null = unreachable / unmeasured
   ok: boolean;
+  measured?: boolean;
 }
 
+/** Derive ServerHealth rows directly from runtime EWMA telemetry. */
+export function serverHealthFromTelemetry(
+  servers: StreamServer[] = STREAM_SERVERS,
+  telemetry: EngineTelemetryMap = readEngineTelemetry(),
+  now = Date.now()
+): ServerHealth[] {
+  const rows: ServerHealth[] = [];
+  for (const server of servers) {
+    const stats = telemetry[server.id];
+    if (!stats || now - stats.lastUsedAt > ENGINE_TELEMETRY_STALE_MS) continue;
+    const ok =
+      stats.successes > 0 &&
+      !isEngineCoolingDown(stats, now) &&
+      stats.consecutiveFailures < 2;
+    rows.push({
+      id: server.id,
+      latency: stats.successes > 0 ? stats.ewmaMs : null,
+      ok,
+      measured: true,
+    });
+  }
+  return rows.sort((a, b) => {
+    if (a.ok !== b.ok) return a.ok ? -1 : 1;
+    return (a.latency ?? Infinity) - (b.latency ?? Infinity);
+  });
+}
+
+/**
+ * Verify a server URL only via readable CORS responses — opaque `no-cors`
+ * responses are never treated as healthy because 403/404/5xx/challenge pages
+ * all appear opaque in browsers.
+ */
 export function pingServer(
   server: StreamServer,
   ids: { malId: number | null; aniListId: number | null },
@@ -404,28 +463,27 @@ export function pingServer(
   const started = performance.now();
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(url, { mode: "no-cors", signal: controller.signal, cache: "no-store" })
-    .then((response) => ({
-      id: server.id,
-      latency: Math.round(performance.now() - started),
-      ok: response.type === "opaque" || response.ok,
-    }))
+  return fetch(url, { mode: "cors", signal: controller.signal, cache: "no-store" })
+    .then((response) => {
+      const ok = response.type !== "opaque" && response.ok;
+      return {
+        id: server.id,
+        latency: ok ? Math.round(performance.now() - started) : null,
+        ok,
+      };
+    })
     .catch(() => ({ id: server.id, latency: null, ok: false }))
     .finally(() => window.clearTimeout(timer));
 }
 
-/** Probe all servers that support the language, ordered by latency. */
+/** Return runtime EWMA health for servers supporting this language (zero synthetic pings). */
 export async function probeServers(
   ids: { malId: number | null; aniListId: number | null },
   ep: number | string,
   lang: StreamLang
 ): Promise<ServerHealth[]> {
-  const candidates = STREAM_SERVERS.filter((s) => s.langs.includes(lang));
-  const results = await Promise.all(candidates.map((s) => pingServer(s, ids, ep, lang)));
-  return results.sort((a, b) => {
-    if (a.ok !== b.ok) return a.ok ? -1 : 1;
-    return (a.latency ?? Infinity) - (b.latency ?? Infinity);
-  });
+  const candidates = availableServers(ids, ep, lang);
+  return serverHealthFromTelemetry(candidates, readEngineTelemetry());
 }
 
 // ── Continue watching (client-side persistence) ──────────────
@@ -497,7 +555,8 @@ export function getWatchProgress(): WatchProgress[] {
 export function mergeWatchProgressList(
   history: WatchProgress[],
   item: Omit<WatchProgress, "updatedAt">,
-  now = Date.now()
+  now = Date.now(),
+  options: { refreshTimestamp?: boolean } = {}
 ): WatchProgress[] {
   const id = canonicalId(item.id);
   const existingIdx = history.findIndex((p) => p.id === id && p.ep === item.ep);
@@ -508,16 +567,23 @@ export function mergeWatchProgressList(
       malId: item.malId ?? existing.malId,
       title: item.title || existing.title,
       poster: item.poster ?? existing.poster,
-      // Keep original updatedAt & list order so server / SUB<->DUB toggles never disrupt Continue Watching
-      updatedAt: existing.updatedAt,
+      // Keep original updatedAt & list order on server / SUB<->DUB toggles;
+      // refresh timestamp on explicit rewatch after an episode ended.
+      updatedAt: options.refreshTimestamp ? now : existing.updatedAt,
     };
+    if (options.refreshTimestamp) {
+      return [updated, ...history.filter((_, idx) => idx !== existingIdx)];
+    }
     return history.map((entry, idx) => (idx === existingIdx ? updated : entry));
   }
   return [{ ...item, id, updatedAt: now }, ...history.slice(0, 499)];
 }
 
-export function saveWatchProgress(item: Omit<WatchProgress, "updatedAt">): void {
-  const next = mergeWatchProgressList(getWatchHistory(), item, Date.now());
+export function saveWatchProgress(
+  item: Omit<WatchProgress, "updatedAt">,
+  options?: { refreshTimestamp?: boolean }
+): void {
+  const next = mergeWatchProgressList(getWatchHistory(), item, Date.now(), options);
   deviceStorage.setItem(HISTORY_KEY, JSON.stringify(next));
   notifyWatchHistoryChanged();
 }

@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Process;
 import android.provider.Settings;
 
 import androidx.core.content.FileProvider;
@@ -47,6 +48,7 @@ public class ZenkaiUpdaterPlugin extends Plugin {
     private static final long MAX_APK_BYTES = 250L * 1024L * 1024L;
 
     private static final Set<String> ALLOWED_UPDATE_HOSTS = new HashSet<>(Arrays.asList(
+        "zenkai.devs.surf",
         "zenkai-roan.vercel.app",
         "github.com",
         "objects.githubusercontent.com",
@@ -54,8 +56,44 @@ public class ZenkaiUpdaterPlugin extends Plugin {
         "raw.githubusercontent.com"
     ));
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Object executorLock = new Object();
+    private volatile ExecutorService executor;
     private volatile boolean downloadInProgress = false;
+
+    private ExecutorService getExecutor() {
+        ExecutorService current = executor;
+        if (current != null && !current.isShutdown()) {
+            return current;
+        }
+        synchronized (executorLock) {
+            if (executor == null || executor.isShutdown()) {
+                executor = Executors.newSingleThreadExecutor(runnable -> {
+                    Thread t = new Thread(() -> {
+                        try {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                        } catch (Throwable ignored) {
+                            /* ignore in non-Android JVM environments */
+                        }
+                        runnable.run();
+                    }, "ZenkaiApkUpdater");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return executor;
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        synchronized (executorLock) {
+            if (executor != null) {
+                executor.shutdownNow();
+                executor = null;
+            }
+        }
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void getAppVersion(PluginCall call) {
@@ -130,31 +168,43 @@ public class ZenkaiUpdaterPlugin extends Plugin {
         }
 
         downloadInProgress = true;
-        executor.execute(() -> {
-            try {
-                File apkFile = downloadApkToCache(rawUrl);
-                if (!isValidApkZip(apkFile)) {
-                    //noinspection ResultOfMethodCallIgnored
-                    apkFile.delete();
+        try {
+            getExecutor().execute(() -> {
+                try {
+                    File apkFile = downloadApkToCache(rawUrl);
+                    if (!isValidApkZip(apkFile)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        apkFile.delete();
+                        emitProgress("error", 0, 0, 0);
+                        call.reject("Downloaded file is not a valid Android APK package.");
+                        return;
+                    }
+
+                    emitProgress("installing", 100, apkFile.length(), apkFile.length());
+                    launchPackageInstaller(apkFile);
+
+                    JSObject res = new JSObject();
+                    res.put("status", "installing");
+                    res.put("bytes", apkFile.length());
+                    call.resolve(res);
+                } catch (Exception e) {
                     emitProgress("error", 0, 0, 0);
-                    call.reject("Downloaded file is not a valid Android APK package.");
-                    return;
+                    call.reject("Failed to download update APK: " + e.getMessage(), e);
+                } catch (Throwable t) {
+                    emitProgress("error", 0, 0, 0);
+                    String detail = t.getMessage() != null && !t.getMessage().isEmpty()
+                        ? t.getMessage()
+                        : t.getClass().getSimpleName();
+                    call.reject("Unexpected error while downloading update APK: " + detail);
+                } finally {
+                    downloadInProgress = false;
                 }
-
-                emitProgress("installing", 100, apkFile.length(), apkFile.length());
-                launchPackageInstaller(apkFile);
-
-                JSObject res = new JSObject();
-                res.put("status", "installing");
-                res.put("bytes", apkFile.length());
-                call.resolve(res);
-            } catch (Exception e) {
-                emitProgress("error", 0, 0, 0);
-                call.reject("Failed to download update APK: " + e.getMessage(), e);
-            } finally {
-                downloadInProgress = false;
-            }
-        });
+            });
+        } catch (RuntimeException e) {
+            downloadInProgress = false;
+            emitProgress("error", 0, 0, 0);
+            call.reject("Could not start update download: " + e.getMessage(), e);
+        }
     }
 
     private boolean isAllowedApkUrl(String rawUrl) {
@@ -249,7 +299,7 @@ public class ZenkaiUpdaterPlugin extends Plugin {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", "Zenkai-Android-Updater/1.1");
+            conn.setRequestProperty("User-Agent", "Zenkai-Android-Updater/2.0");
             conn.setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*");
             int status = conn.getResponseCode();
             if (status >= 300 && status < 400) {

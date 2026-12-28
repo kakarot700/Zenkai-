@@ -1,16 +1,17 @@
 {
-  "versionName": "1.4.1",
-  "versionCode": 8,
-  "apkFileName": "zenkai-1.4.1.apk",
-  "apkUrl": "https://zenkai.devs.surf/api/android-release?download=1",
+  "versionName": "2.0.0",
+  "versionCode": 10,
+  "apkFileName": "zenkai-2.0.0.apk",
+  "apkUrl": "https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk",
   "releasePageUrl": "https://zenkai.devs.surf",
   "minAndroid": "7.0+",
-  "sizeBytes": 23414055,
-  "publishedAt": "2026-12-16T12:41:07Z",
+  "sizeBytes": 7348813,
+  "publishedAt": "2026-12-28T14:07:11Z",
   "notes": [
-    "Zenkai 1.4.1 aligns the bundled updater and release metadata with the current production build.",
-    "Includes Google sign-in, passwordless email sign-in, guest mode, and the onboarding tutorial hub.",
-    "Uses the same Android signing identity as v1.4.0, so existing v1.4.0 installations can update in place."
+    "Promotes all upgrades from the zankaiv2 experiment back to main Zenkai (app.otaku.anime).",
+    "Includes native HyperRes-2x OES/Media3 ExoPlayer renderer, Z4KW on-demand weight cache, strict Watch-only Android PiP, Zero-Failure Perf Phases 0-2, and Cloudflare relay offload.",
+    "Keeps R8/shrinker disabled (minifyEnabled false, shrinkResources false) and v1+v2 signing for OxygenOS/ColorOS startup stability.",
+    "Signed with the original Zenkai v3 release keystore (cert SHA-256 64f6072a...) so existing v1.4.2 and earlier installs update in place."
   ],
-  "sha256": "fb0e47e9d5e90d0e4a06c2421984d21607e86504fdb157fa6a64f77254f3051e"
+  "sha256": "60444c280e37784bf2d924e0dc6a299bfc160ca0dfed02a52a9d33b3be315c05"
 }

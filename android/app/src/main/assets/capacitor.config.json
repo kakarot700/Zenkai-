@@ -8,9 +8,10 @@
 		"cleartext": true
 	},
 	"android": {
-		"allowMixedContent": true,
+		"allowMixedContent": false,
 		"backgroundColor": "#000000",
-		"captureInput": true,
+		"captureInput": false,
+		"minWebViewVersion": 64,
 		"webContentsDebuggingEnabled": false
 	}
 }

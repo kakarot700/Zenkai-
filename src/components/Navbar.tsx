@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   BsBell,
@@ -11,15 +11,17 @@ import {
   BsHouseDoor,
   BsSearch,
 } from "react-icons/bs";
-import AccountMenu from "./AccountMenu";
-import GlassSettings from "./GlassSettings";
 import Logo from "./Logo";
-import NotificationCenter from "./NotificationCenter";
 import ProfileAvatar from "./ProfileAvatar";
 import PWAInstallButton from "./PWAInstallButton";
 import useNotifications from "@/lib/notifications";
 import usePalette from "@/lib/palette";
+import { subscribeScroll } from "@/lib/scrollHub";
 import { Segmented } from "./ui";
+
+const AccountMenu = lazy(() => import("./AccountMenu"));
+const GlassSettings = lazy(() => import("./GlassSettings"));
+const NotificationCenter = lazy(() => import("./NotificationCenter"));
 
 type Section = "discover" | "browse" | "schedule" | "seasons" | "library";
 type Popover = "notifications" | "profile" | "appearance" | null;
@@ -58,13 +60,13 @@ export default function Navbar() {
     ? "schedule"
     : location.pathname.startsWith("/seasons")
       ? "seasons"
-      : /^\/(mylist|history|stats|settings)/.test(location.pathname)
+      : /^\/(mylist|downloads|history|stats|settings)/.test(location.pathname)
         ? "library"
         : /^\/(browse|anime)/.test(location.pathname)
           ? "browse"
           : "discover";
 
-  const dockIndex = /^\/(history|stats|settings)/.test(location.pathname)
+  const dockIndex = /^\/(downloads|history|stats|settings)/.test(location.pathname)
     ? 4
     : location.pathname.startsWith("/anime")
       ? 1
@@ -76,16 +78,13 @@ export default function Navbar() {
 
   const scrolledRef = useRef(false);
   useEffect(() => {
-    const onScroll = () => {
-      const next = window.scrollY > 30;
+    return subscribeScroll(({ scrollY }) => {
+      const next = scrollY > 30;
       if (next !== scrolledRef.current) {
         scrolledRef.current = next;
         setScrolled(next);
       }
-    };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    });
   }, []);
 
   const closePopover = useCallback(() => {
@@ -148,7 +147,7 @@ export default function Navbar() {
           <Link
             to="/"
             aria-label="Zenkai home"
-            className="glass liquid-brand press justify-self-start"
+            className="glass navbar-glass liquid-brand press justify-self-start"
           >
             <Logo />
             <span>
@@ -166,7 +165,7 @@ export default function Navbar() {
           </div>
 
           <div ref={toolbarRef} className="relative justify-self-end">
-            <div className="glass liquid-toolbar">
+            <div className="glass navbar-glass liquid-toolbar">
               <button
                 type="button"
                 onClick={() => {
@@ -242,10 +241,14 @@ export default function Navbar() {
             </div>
 
             {/* Popovers are siblings, never another glass sheet inside the toolbar. */}
-            {popover === "appearance" && <GlassSettings onClose={closePopover} />}
-            {popover === "profile" && <AccountMenu visable onClose={closePopover} />}
-            {popover === "notifications" && (
-              <NotificationCenter onClose={closePopover} />
+            {popover && (
+              <Suspense fallback={null}>
+                {popover === "appearance" && <GlassSettings onClose={closePopover} />}
+                {popover === "profile" && <AccountMenu visable onClose={closePopover} />}
+                {popover === "notifications" && (
+                  <NotificationCenter onClose={closePopover} />
+                )}
+              </Suspense>
             )}
           </div>
         </div>
@@ -255,7 +258,7 @@ export default function Navbar() {
         aria-label="Mobile navigation"
         className="mobile-dock-safe-area fixed inset-x-0 bottom-0 z-40 flex justify-center md:hidden"
       >
-        <div data-tour="mobile-dock" className="glass liquid-mobile-dock">
+        <div data-tour="mobile-dock" className="glass mobile-dock liquid-mobile-dock">
           <span
             className="liquid-selection"
             aria-hidden="true"

@@ -1,16 +1,17 @@
 {
-  "versionName": "1.4.2",
-  "versionCode": 9,
-  "apkFileName": "zenkai-1.4.2.apk",
-  "apkUrl": "https://zenkai-roan.vercel.app/downloads/zenkai-1.4.2.apk",
+  "versionName": "2.0.0",
+  "versionCode": 10,
+  "apkFileName": "zenkai-2.0.0.apk",
+  "apkUrl": "https://zenkai-roan.vercel.app/downloads/zenkai-2.0.0.apk",
   "releasePageUrl": "https://zenkai.devs.surf",
   "minAndroid": "7.0+",
-  "sizeBytes": 23411638,
-  "publishedAt": "2026-12-19T18:34:45Z",
+  "sizeBytes": 7348813,
+  "publishedAt": "2026-12-28T14:07:11Z",
   "notes": [
-    "Find titles from My List, then add them from the anime details screen.",
-    "Downloads retry another server for the same episode and audio if a source fails.",
-    "Uses the same signing certificate as v1.4.1 for in-place updates."
+    "Promotes all upgrades from the zankaiv2 experiment back to main Zenkai (app.otaku.anime).",
+    "Includes native HyperRes-2x OES/Media3 ExoPlayer renderer, Z4KW on-demand weight cache, strict Watch-only Android PiP, Zero-Failure Perf Phases 0-2, and Cloudflare relay offload.",
+    "Keeps R8/shrinker disabled (minifyEnabled false, shrinkResources false) and v1+v2 signing for OxygenOS/ColorOS startup stability.",
+    "Signed with the original Zenkai v3 release keystore (cert SHA-256 64f6072a...) so existing v1.4.2 and earlier installs update in place."
   ],
-  "sha256": "7423973628fcbe4e9f7fb9f647b64b7ccb7d768849fb043ef1512d72e685c870"
+  "sha256": "60444c280e37784bf2d924e0dc6a299bfc160ca0dfed02a52a9d33b3be315c05"
 }
